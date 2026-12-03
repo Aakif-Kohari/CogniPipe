@@ -347,9 +347,23 @@ function buildHttpError(
   }
 
   if (status === 403 || status === 429) {
-    // Secondary rate limits can arrive while primary quota remains; GitHub says to wait Retry-After.
     const retryAfter = parseRetryAfterSeconds(response.headers.get('retry-after'));
+    const exhausted = response.headers.get('x-ratelimit-remaining') === '0';
+    const resetHeader = response.headers.get('x-ratelimit-reset');
+    const resetAt = exhausted ? formatRateLimitReset(resetHeader) : UNKNOWN_TIME;
+
     if (retryAfter !== undefined) {
+      const retryAt = Date.now() + retryAfter * 1000;
+      const resetMs = resetAt === UNKNOWN_TIME ? undefined : Date.parse(resetAt);
+      if (resetMs !== undefined && resetMs > retryAt) {
+        return new CogniPipeError(
+          `GitHub API rate limit exceeded (HTTP ${status}). Retry-After says ${retryAfter} second${retryAfter === 1 ? '' : 's'}, but the quota does not reset until ${resetAt}. Wait until that time before retrying.`,
+          {
+            code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+            context: { status, retryAfterSeconds: retryAfter, rateLimitResetAt: resetAt },
+          },
+        );
+      }
       return new CogniPipeError(
         `GitHub API rate limit exceeded (HTTP ${status}). GitHub asks you to wait ${retryAfter} second${retryAfter === 1 ? '' : 's'} before retrying (Retry-After header). Reduce request frequency or retry later.`,
         {
@@ -358,13 +372,22 @@ function buildHttpError(
         },
       );
     }
-    if (response.headers.get('x-ratelimit-remaining') === '0') {
-      const resetAt = formatRateLimitReset(response.headers.get('x-ratelimit-reset'));
+    if (exhausted) {
       return new CogniPipeError(
         `GitHub API rate limit exceeded (HTTP ${status}). The limit resets at ${resetAt}. Retry after that time, or use a token with a higher limit.`,
         {
           code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
           context: { status, rateLimitResetAt: resetAt },
+        },
+      );
+    }
+    // Secondary limits can come with no timing headers; GitHub documents waiting at least a minute.
+    if (/secondary rate limit/i.test(bodyText)) {
+      return new CogniPipeError(
+        `GitHub API secondary rate limit hit (HTTP ${status}) and no Retry-After was sent. Wait at least one minute before retrying and reduce request frequency. This node does not retry automatically.`,
+        {
+          code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+          context: { status, minimumWaitSeconds: 60 },
         },
       );
     }
@@ -626,7 +649,32 @@ export class GitHubNode extends BaseNode {
   async execute(config: NodeConfig, _ctx: IExecutionContext): Promise<GitHubNodeOutput> {
     const cfg = GitHubConfigParser.parse(config);
 
-    const token = process.env[cfg.tokenEnv]?.trim();
+    // baseUrl is validated before the token read so a bad URL is reported even
+    // when no token is set, and neither error ever echoes the raw URL value.
+    const baseUrl = cfg.baseUrl ?? DEFAULT_BASE_URL;
+    const parsedBaseUrl = new URL(baseUrl);
+    if (parsedBaseUrl.username !== '' || parsedBaseUrl.password !== '') {
+      throw new CogniPipeError(
+        'GitHubNode baseUrl must not contain a username or password. Remove the credentials from baseUrl.',
+        { code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID, context: { field: 'baseUrl' } },
+      );
+    }
+    if (parsedBaseUrl.protocol !== 'https:') {
+      throw new CogniPipeError(
+        `GitHubNode requires an https:// baseUrl to avoid sending the token over cleartext. Got scheme "${parsedBaseUrl.protocol}" for ${parsedBaseUrl.host}.`,
+        {
+          code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID,
+          context: { field: 'baseUrl', protocol: parsedBaseUrl.protocol },
+        },
+      );
+    }
+
+    // Own-property check: process.env['toString'] would otherwise return the
+    // inherited Object.prototype method and crash .trim() with a TypeError.
+    const rawToken = Object.hasOwn(process.env, cfg.tokenEnv)
+      ? process.env[cfg.tokenEnv]
+      : undefined;
+    const token = typeof rawToken === 'string' ? rawToken.trim() : undefined;
     if (!token) {
       throw new CogniPipeError(
         `Environment variable "${cfg.tokenEnv}" is not set. GitHubNode requires a GitHub token with access to "${cfg.repo}".`,
@@ -638,15 +686,6 @@ export class GitHubNode extends BaseNode {
       throw new CogniPipeError(
         `Environment variable "${cfg.tokenEnv}" contains whitespace, control or non-ASCII characters, so it cannot be a GitHub token. Check it for a stray quote, line break or copy-paste artifact.`,
         { code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID, context: { tokenEnv: cfg.tokenEnv } },
-      );
-    }
-
-    const baseUrl = cfg.baseUrl ?? DEFAULT_BASE_URL;
-
-    if (new URL(baseUrl).protocol !== 'https:') {
-      throw new CogniPipeError(
-        `GitHubNode requires an https:// baseUrl to avoid sending the token over cleartext. Got: "${baseUrl}".`,
-        { code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID, context: { baseUrl } },
       );
     }
 

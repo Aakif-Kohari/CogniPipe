@@ -708,6 +708,47 @@ describe('GitHubNode', () => {
 
       expect(firstFetchCall().init.headers.Authorization).toBe(`Bearer ${TEST_TOKEN}`);
     });
+
+    it('treats an inherited property name as an unset token variable, not a crash', async () => {
+      expect.assertions(4);
+
+      try {
+        await node.execute({ ...listConfig, tokenEnv: 'toString' } as NodeConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+        expect((err as CogniPipeError).message).toContain('toString');
+      }
+
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('still reads a variable literally named toString when it is set', async () => {
+      process.env.toString = 'ghp_real_value'; // own property
+      mockFetch([rawIssue]);
+
+      await node.execute({ ...listConfig, tokenEnv: 'toString' } as NodeConfig, mockCtx);
+
+      expect(firstFetchCall().init.headers.Authorization).toBe('Bearer ghp_real_value');
+    });
+
+    it.each([
+      'https://user:s3cret@ghe.example.com/api/v3',
+      'http://user:s3cret@ghe.example.com/api/v3',
+    ])('rejects credentials in baseUrl without echoing them (%s)', async baseUrl => {
+      expect.assertions(5);
+
+      try {
+        await node.execute({ ...listConfig, baseUrl } as NodeConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+        expect((err as CogniPipeError).message).toContain('baseUrl');
+        expect(serializeError(err as CogniPipeError)).not.toContain('s3cret');
+      }
+
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -1030,6 +1071,105 @@ describe('GitHubNode', () => {
         expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
         expect((err as CogniPipeError).message).toContain('Resource not accessible');
         expect((err as CogniPipeError).message).not.toContain('rate limit');
+      }
+    });
+
+    it('reports the later of Retry-After and the quota reset', async () => {
+      expect.assertions(5);
+      const resetIn = Math.floor(Date.now() / 1000) + 3600;
+      mockFetch(
+        { message: 'API rate limit exceeded' },
+        {
+          status: 429,
+          headers: {
+            'retry-after': '60',
+            'x-ratelimit-remaining': '0',
+            'x-ratelimit-reset': String(resetIn),
+          },
+        },
+      );
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('does not reset until');
+        expect((err as CogniPipeError).message).toContain(new Date(resetIn * 1000).toISOString());
+        expect((err as CogniPipeError).context).toMatchObject({ retryAfterSeconds: 60 });
+      }
+    });
+
+    it('reports a one-second Retry-After in the singular when the quota resets later', async () => {
+      expect.assertions(5);
+      const resetIn = Math.floor(Date.now() / 1000) + 3600;
+      mockFetch(
+        { message: 'API rate limit exceeded' },
+        {
+          status: 429,
+          headers: {
+            'retry-after': '1',
+            'x-ratelimit-remaining': '0',
+            'x-ratelimit-reset': String(resetIn),
+          },
+        },
+      );
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('Retry-After says 1 second,');
+        expect((err as CogniPipeError).message).not.toContain('1 seconds');
+        expect((err as CogniPipeError).message).toContain('does not reset until');
+      }
+    });
+
+    it('keeps the Retry-After message when the quota resets sooner', async () => {
+      expect.assertions(3);
+      const resetIn = Math.floor(Date.now() / 1000) + 5;
+      mockFetch(
+        { message: 'API rate limit exceeded' },
+        {
+          status: 403,
+          headers: {
+            'retry-after': '120',
+            'x-ratelimit-remaining': '0',
+            'x-ratelimit-reset': String(resetIn),
+          },
+        },
+      );
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).message).toContain('wait 120 seconds');
+        expect((err as CogniPipeError).message).not.toContain('does not reset until');
+      }
+    });
+
+    it('gives retry guidance for a secondary rate limit with no timing headers', async () => {
+      expect.assertions(4);
+      mockFetch(
+        {
+          message:
+            'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.',
+        },
+        { status: 403, headers: { 'x-ratelimit-remaining': '4999' } },
+      );
+
+      try {
+        await node.execute(commentConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).message).toContain('at least one minute');
+        expect((err as CogniPipeError).context).toMatchObject({
+          status: 403,
+          minimumWaitSeconds: 60,
+        });
+        expect(global.fetch).toHaveBeenCalledTimes(1);
       }
     });
   });
