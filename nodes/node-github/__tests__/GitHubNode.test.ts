@@ -16,6 +16,7 @@ import type {
 import { CogniPipeError, isCogniPipeError, COGNIPIPE_ERROR_CODES } from '@cognipipe/core';
 import type { IExecutionContext, NodeConfig } from '@cognipipe/types';
 import { URL } from 'node:url';
+import { inspect } from 'node:util';
 
 const ORIGINAL_ENV = process.env;
 const mockCtx = {} as IExecutionContext;
@@ -101,25 +102,26 @@ function mockFetch(body: unknown, init: MockResponseInit = {}): void {
   } as unknown as Response);
 }
 
-/** Parses the first fetch call so tests can assert on the URL, method, headers and body. */
+/** Parses the first fetch call so tests can assert on the URL, method, headers, body and signal. */
 function firstFetchCall(): {
   url: URL;
-  init: { method: string; headers: Record<string, string>; body?: string };
+  init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal };
 } {
   const [rawUrl, init] = (global.fetch as jest.Mock).mock.calls[0] as [
     string,
-    { method: string; headers: Record<string, string>; body?: string },
+    { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal },
   ];
   return { url: new URL(rawUrl), init };
 }
 
-/** Everything a thrown error could leak a secret through. */
+/** Everything a thrown error could leak a secret through, including what structured loggers print. */
 function serializeError(err: CogniPipeError): string {
-  return JSON.stringify({
+  const fields = JSON.stringify({
     message: err.message,
     context: err.context,
     cause: err.cause instanceof Error ? err.cause.message : err.cause,
   });
+  return `${fields}\n${inspect(err, { depth: null })}`;
 }
 
 describe('GitHubNode', () => {
@@ -680,6 +682,32 @@ describe('GitHubNode', () => {
 
       expect(global.fetch).not.toHaveBeenCalled();
     });
+
+    it('throws NODE_CONFIG_INVALID, naming the variable but never its value, when the token contains a line break', async () => {
+      expect.assertions(6);
+      process.env.GITHUB_TOKEN = 'secretpart1\nsecretpart2';
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+        expect((err as CogniPipeError).message).toContain('GITHUB_TOKEN');
+        expect((err as CogniPipeError).message).not.toContain('secretpart1');
+        expect((err as CogniPipeError).message).not.toContain('secretpart2');
+      }
+
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('trims surrounding whitespace from the token before sending it', async () => {
+      process.env.GITHUB_TOKEN = `  ${TEST_TOKEN}\n`;
+      mockFetch([rawIssue]);
+
+      await node.execute(listConfig, mockCtx);
+
+      expect(firstFetchCall().init.headers.Authorization).toBe(`Bearer ${TEST_TOKEN}`);
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -718,7 +746,7 @@ describe('GitHubNode', () => {
     });
 
     it('throws STEP_EXECUTION_FAILED that mentions private-repo access on 404', async () => {
-      expect.assertions(5);
+      expect.assertions(6);
       mockFetch({ message: 'Not Found' }, { status: 404 });
 
       try {
@@ -729,6 +757,7 @@ describe('GitHubNode', () => {
         expect((err as CogniPipeError).message).toContain('404');
         expect((err as CogniPipeError).message).toContain('acme/widgets');
         expect((err as CogniPipeError).message).toContain('private');
+        expect((err as CogniPipeError).message).toContain('can also mean');
       }
     });
 
@@ -793,6 +822,70 @@ describe('GitHubNode', () => {
         expect((err as CogniPipeError).message).toContain('unknown time');
       }
     });
+
+    it.each([
+      [403, { 'x-ratelimit-remaining': '42', 'retry-after': '120' }],
+      [429, { 'retry-after': '120' }],
+    ])(
+      'reports Retry-After as the wait for a secondary rate limit (HTTP %s)',
+      async (status, headers) => {
+        expect.assertions(5);
+        mockFetch({ message: 'You have exceeded a secondary rate limit' }, { status, headers });
+
+        try {
+          await node.execute(listConfig, mockCtx);
+        } catch (err) {
+          expect(isCogniPipeError(err)).toBe(true);
+          expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+          expect((err as CogniPipeError).message).toContain(String(status));
+          expect((err as CogniPipeError).message).toContain('120 seconds');
+          expect((err as CogniPipeError).context).toMatchObject({ status, retryAfterSeconds: 120 });
+        }
+      },
+    );
+
+    it('does not treat an invalid Retry-After as a rate limit', async () => {
+      expect.assertions(4);
+      mockFetch(
+        { message: 'Resource not accessible by personal access token' },
+        { status: 403, headers: { 'x-ratelimit-remaining': '4999', 'retry-after': 'soon' } },
+      );
+
+      try {
+        await node.execute(commentConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('Resource not accessible');
+        expect((err as CogniPipeError).message).not.toContain('rate limit');
+      }
+    });
+
+    it.each([
+      ['empty', ''],
+      ['outside the Date range', '8640000000001'],
+      ['zero', '0'],
+      ['not a plain integer', '1e3'],
+    ])(
+      'keeps the status and reports an unknown reset time when x-ratelimit-reset is %s',
+      async (_label, reset) => {
+        expect.assertions(5);
+        mockFetch(
+          { message: 'API rate limit exceeded' },
+          { status: 403, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': reset } },
+        );
+
+        try {
+          await node.execute(listConfig, mockCtx);
+        } catch (err) {
+          expect(isCogniPipeError(err)).toBe(true);
+          expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+          expect((err as CogniPipeError).message).toContain('403');
+          expect((err as CogniPipeError).message).toContain('unknown time');
+          expect((err as CogniPipeError).message).not.toContain('1970');
+        }
+      },
+    );
 
     it("treats a 403 that is not a rate limit as a generic failure carrying GitHub's message", async () => {
       expect.assertions(5);
@@ -888,7 +981,7 @@ describe('GitHubNode', () => {
     });
 
     it('throws STEP_EXECUTION_FAILED when create-comment receives 200 instead of 201', async () => {
-      expect.assertions(4);
+      expect.assertions(5);
       mockFetch(rawComment, { status: 200 });
 
       try {
@@ -899,6 +992,45 @@ describe('GitHubNode', () => {
         expect((err as CogniPipeError).message).toContain('200');
         expect((err as CogniPipeError).message).toContain('201');
       }
+
+      expect(firstFetchCall().init.signal?.aborted).toBe(true);
+    });
+
+    it('reports a one-second Retry-After wait in the singular', async () => {
+      expect.assertions(4);
+      mockFetch(
+        { message: 'You have exceeded a secondary rate limit' },
+        { status: 429, headers: { 'retry-after': '1' } },
+      );
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).message).toContain('wait 1 second before retrying');
+        expect((err as CogniPipeError).message).not.toContain('1 seconds');
+        expect((err as CogniPipeError).context).toMatchObject({
+          status: 429,
+          retryAfterSeconds: 1,
+        });
+      }
+    });
+
+    it('does not treat a zero Retry-After as a rate limit', async () => {
+      expect.assertions(4);
+      mockFetch(
+        { message: 'Resource not accessible by personal access token' },
+        { status: 403, headers: { 'x-ratelimit-remaining': '4999', 'retry-after': '0' } },
+      );
+
+      try {
+        await node.execute(commentConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('Resource not accessible');
+        expect((err as CogniPipeError).message).not.toContain('rate limit');
+      }
     });
   });
 
@@ -907,9 +1039,9 @@ describe('GitHubNode', () => {
   // ---------------------------------------------------------------------------
 
   describe('transport errors', () => {
-    it('throws STEP_EXECUTION_FAILED with the original error as cause on a network failure', async () => {
-      expect.assertions(5);
-      const networkError = new Error('ECONNREFUSED');
+    it('throws STEP_EXECUTION_FAILED with a sanitized copy of the original error as cause on a network failure', async () => {
+      expect.assertions(7);
+      const networkError = Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED' });
       global.fetch = jest.fn().mockRejectedValue(networkError);
 
       try {
@@ -918,7 +1050,31 @@ describe('GitHubNode', () => {
         expect(isCogniPipeError(err)).toBe(true);
         expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
         expect((err as CogniPipeError).message).toContain('ECONNREFUSED');
-        expect((err as CogniPipeError).cause).toBe(networkError);
+        const cause = (err as CogniPipeError).cause as (Error & { code?: string }) | undefined;
+        expect(cause).toBeInstanceOf(Error);
+        expect(cause).not.toBe(networkError);
+        expect(cause?.code).toBe('ECONNREFUSED');
+      }
+
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the error code from fetch's nested cause and drops the token at every level", async () => {
+      expect.assertions(6);
+      const inner = Object.assign(new Error(`getaddrinfo ENOTFOUND (auth: ${TEST_TOKEN})`), {
+        code: 'ENOTFOUND',
+      });
+      global.fetch = jest.fn().mockRejectedValue(new TypeError('fetch failed', { cause: inner }));
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        const cause = (err as CogniPipeError).cause as (Error & { code?: string }) | undefined;
+        expect(cause?.name).toBe('TypeError');
+        expect(cause?.code).toBe('ENOTFOUND');
+        expect(cause?.cause).toBeUndefined();
+        expect(serializeError(err as CogniPipeError)).not.toContain(TEST_TOKEN);
       }
 
       expect(global.fetch).toHaveBeenCalledTimes(1);
@@ -979,38 +1135,48 @@ describe('GitHubNode', () => {
       expect(signal?.aborted).toBe(false);
     });
 
-    it('reports a timeout when the response body read is aborted', async () => {
-      expect.assertions(4);
-      global.fetch = jest.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        headers: new Headers(),
-        json: async () => {
-          throw new DOMException('The operation was aborted.', 'AbortError');
-        },
-        text: async () => '',
-      } as unknown as Response);
+    it('times out a response body that never finishes, measured from the request start', async () => {
+      expect.assertions(6);
+      jest.useFakeTimers();
+      let signal: AbortSignal | undefined;
+      global.fetch = jest.fn().mockImplementation((_url: string, init?: RequestInit) => {
+        signal = init?.signal ?? undefined;
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          // Headers have arrived, but the body stays pending until the request is aborted.
+          text: () =>
+            new Promise((_resolve, reject) => {
+              signal?.addEventListener('abort', () => {
+                reject(new DOMException('The operation was aborted.', 'AbortError'));
+              });
+            }),
+        } as unknown as Response);
+      });
 
-      try {
-        await node.execute(listConfig, mockCtx);
-      } catch (err) {
-        expect(isCogniPipeError(err)).toBe(true);
-        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
-        expect((err as CogniPipeError).message).toContain('timed out');
-        expect((err as CogniPipeError).cause).toBeDefined();
-      }
+      const outcome = node.execute(listConfig, mockCtx).then(
+        () => undefined,
+        (err: unknown) => err,
+      );
+      await jest.advanceTimersByTimeAsync(29_999);
+      expect(signal?.aborted).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(1);
+      const err = await outcome;
+      expect(signal?.aborted).toBe(true);
+      expect(isCogniPipeError(err)).toBe(true);
+      expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+      expect((err as CogniPipeError).message).toContain('timed out after 30000ms');
+      expect(jest.getTimerCount()).toBe(0);
     });
 
     it('throws STEP_EXECUTION_FAILED when a success body is not JSON', async () => {
-      expect.assertions(4);
-      const parseError = new SyntaxError('Unexpected token < in JSON at position 0');
+      expect.assertions(5);
       global.fetch = jest.fn().mockResolvedValue({
         ok: true,
         status: 200,
         headers: new Headers(),
-        json: async () => {
-          throw parseError;
-        },
         text: async () => '<html>Bad gateway</html>',
       } as unknown as Response);
 
@@ -1020,20 +1186,39 @@ describe('GitHubNode', () => {
         expect(isCogniPipeError(err)).toBe(true);
         expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
         expect((err as CogniPipeError).message).toContain('JSON');
-        expect((err as CogniPipeError).cause).toBe(parseError);
+        expect(((err as CogniPipeError).cause as Error).name).toBe('SyntaxError');
+        expect(serializeError(err as CogniPipeError)).not.toContain(TEST_TOKEN);
       }
     });
 
-    it('stringifies a non-Error thrown while parsing the body', async () => {
-      expect.assertions(3);
+    it('redacts the token from an invalid-JSON diagnostic, in the message and the cause', async () => {
+      expect.assertions(4);
+      mockFetch({}, { status: 200 });
+      const spy = jest.spyOn(JSON, 'parse').mockImplementation(() => {
+        throw new SyntaxError(`Unexpected token ${TEST_TOKEN}`);
+      });
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).message).toContain('[redacted]');
+        expect(((err as CogniPipeError).cause as Error).message).toContain('[redacted]');
+        expect(serializeError(err as CogniPipeError)).not.toContain(TEST_TOKEN);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('reports a dropped connection while reading the body as a request failure, not invalid JSON', async () => {
+      expect.assertions(5);
       global.fetch = jest.fn().mockResolvedValue({
         ok: true,
         status: 200,
         headers: new Headers(),
-        json: async () => {
-          throw 'raw json failure';
+        text: async () => {
+          throw new TypeError('terminated');
         },
-        text: async () => '',
       } as unknown as Response);
 
       try {
@@ -1041,7 +1226,50 @@ describe('GitHubNode', () => {
       } catch (err) {
         expect(isCogniPipeError(err)).toBe(true);
         expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
-        expect((err as CogniPipeError).message).toContain('raw json failure');
+        expect((err as CogniPipeError).message).toContain('terminated');
+        expect((err as CogniPipeError).message).not.toContain('JSON');
+        expect(((err as CogniPipeError).cause as Error).name).toBe('TypeError');
+      }
+    });
+
+    it('stringifies a non-Error thrown while reading the body', async () => {
+      expect.assertions(5);
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        text: async () => {
+          throw 'raw body failure';
+        },
+      } as unknown as Response);
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('raw body failure');
+        expect((err as CogniPipeError).message).not.toContain('parsed as JSON');
+        expect((err as CogniPipeError).cause).toBeUndefined();
+      }
+    });
+
+    it('stringifies a non-Error thrown while parsing the body', async () => {
+      expect.assertions(4);
+      mockFetch({}, { status: 200 });
+      const spy = jest.spyOn(JSON, 'parse').mockImplementation(() => {
+        throw 'raw parse failure';
+      });
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('raw parse failure');
+        expect((err as CogniPipeError).cause).toBeUndefined();
+      } finally {
+        spy.mockRestore();
       }
     });
   });
@@ -1143,8 +1371,8 @@ describe('GitHubNode', () => {
       }
     });
 
-    it('redacts the token if a network error message contains it', async () => {
-      expect.assertions(3);
+    it('redacts the token from the message AND the cause when a network error contains it', async () => {
+      expect.assertions(5);
       global.fetch = jest.fn().mockRejectedValue(new Error(`connect failed (token=${TEST_TOKEN})`));
 
       try {
@@ -1152,8 +1380,11 @@ describe('GitHubNode', () => {
       } catch (err) {
         expect(isCogniPipeError(err)).toBe(true);
         expect((err as CogniPipeError).message).toContain('[redacted]');
-        expect((err as CogniPipeError).message).not.toContain(TEST_TOKEN);
+        expect(((err as CogniPipeError).cause as Error).message).toContain('[redacted]');
+        expect(serializeError(err as CogniPipeError)).not.toContain(TEST_TOKEN);
       }
+
+      expect(global.fetch).toHaveBeenCalledTimes(1);
     });
 
     const failureScenarios: Array<[string, () => void]> = [

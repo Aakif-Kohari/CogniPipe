@@ -163,23 +163,40 @@ without a `User-Agent`). `create-comment` also sends `Content-Type: application/
 ## Errors
 
 All failures are `CogniPipeError`s whose messages say what to fix. The token never appears in a
-message or in `context`, and any response text echoed into a message is truncated to 500 characters.
+message, `context` or `.cause`, and any response text echoed into a message is truncated to 500 characters.
 
-| Situation                                                                                                                                                                                           | Code                    |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------- |
-| Missing or unknown `action`, malformed `repo` (including `.` / `..` segments), out-of-range `perPage` / `page`, non-positive `number` / `issueNumber`, empty or oversized `body`, invalid `baseUrl` | `NODE_CONFIG_INVALID`   |
-| The `tokenEnv` variable is unset or empty (the message names the **variable**) — raised before any request is made                                                                                  | `NODE_CONFIG_INVALID`   |
-| `baseUrl` is not `https://`                                                                                                                                                                         | `NODE_CONFIG_INVALID`   |
-| `401` — bad or expired token (the message names the env var to check)                                                                                                                               | `STEP_EXECUTION_FAILED` |
-| `404` — wrong repo or number; for a private repo it also means the token cannot access it, and the message says so                                                                                  | `STEP_EXECUTION_FAILED` |
-| `403` / `429` with `x-ratelimit-remaining: 0` — the message includes the reset time from `x-ratelimit-reset` as ISO 8601                                                                            | `STEP_EXECUTION_FAILED` |
-| `422` — the message includes GitHub's own `message`                                                                                                                                                 | `STEP_EXECUTION_FAILED` |
-| Any other non-2xx status                                                                                                                                                                            | `STEP_EXECUTION_FAILED` |
-| `create-comment` receiving a success status other than `201`                                                                                                                                        | `STEP_EXECUTION_FAILED` |
-| Network failure or request timeout (30 s) — the original error is attached as `.cause`                                                                                                              | `STEP_EXECUTION_FAILED` |
-| A body that is not JSON, or a success body missing fields this node relies on ("incomplete response")                                                                                               | `STEP_EXECUTION_FAILED` |
+| Situation                                                                                                                                                                                                                                            | Code                    |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------- |
+| Missing or unknown `action`, malformed `repo` (including `.` / `..` segments), out-of-range `perPage` / `page`, non-positive `number` / `issueNumber`, empty or oversized `body`, invalid `baseUrl`                                                  | `NODE_CONFIG_INVALID`   |
+| The `tokenEnv` variable is unset or empty (the message names the **variable**) — raised before any request is made                                                                                                                                   | `NODE_CONFIG_INVALID`   |
+| The `tokenEnv` variable contains whitespace or non-ASCII characters (the message names the **variable**, never its value)                                                                                                                            | `NODE_CONFIG_INVALID`   |
+| `baseUrl` is not `https://`                                                                                                                                                                                                                          | `NODE_CONFIG_INVALID`   |
+| `401` — bad or expired token (the message names the env var to check)                                                                                                                                                                                | `STEP_EXECUTION_FAILED` |
+| `404` — wrong repo or number; for a private repo it **can also mean** the token cannot access it, and the message says so                                                                                                                            | `STEP_EXECUTION_FAILED` |
+| `403` / `429` with `x-ratelimit-remaining: 0` — the message includes the reset time from `x-ratelimit-reset` as ISO 8601. A valid `Retry-After` header (secondary rate limit, even when quota remains) is reported as the number of seconds to wait. | `STEP_EXECUTION_FAILED` |
+| `422` — the message includes GitHub's own `message`                                                                                                                                                                                                  | `STEP_EXECUTION_FAILED` |
+| Any other non-2xx status                                                                                                                                                                                                                             | `STEP_EXECUTION_FAILED` |
+| `create-comment` receiving a success status other than `201`                                                                                                                                                                                         | `STEP_EXECUTION_FAILED` |
+| Network failure or request timeout (30 s) — a sanitized copy of the original error (message redacted, error `code` kept) is attached as `.cause`                                                                                                     | `STEP_EXECUTION_FAILED` |
+| A body that is not JSON, or a success body missing fields this node relies on ("incomplete response")                                                                                                                                                | `STEP_EXECUTION_FAILED` |
 
 Retries are not performed in v1: a rate-limit or 5xx response is surfaced immediately.
+
+### Retries and duplicate comments
+
+The node never retries on its own, but a workflow step can opt in with `retry:`. `create-comment` is
+**not idempotent**: if GitHub accepts the POST but the response is lost or unreadable (timeout,
+dropped connection, unreadable body), the step fails even though the comment may exist, and a retry
+posts a second one. Don't set `retry` on a `create-comment` step unless a duplicate comment is
+acceptable. `list-issues` and `get-pr` are read-only and safe to retry.
+
+## Security notes
+
+`tokenEnv` decides which environment variable is read and `baseUrl` decides where it is sent. The
+node requires `https://` but does not allow-list hosts. Treat workflow files as trusted code: anyone
+who can change those two fields (including through a `{{ }}` value derived from untrusted data) can
+send any environment variable to a host they choose. Don't run workflows from untrusted contributors
+with secrets in the environment, and don't interpolate untrusted data into `tokenEnv` or `baseUrl`.
 
 ## Development
 
