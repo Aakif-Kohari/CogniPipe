@@ -1,0 +1,1204 @@
+/**
+ * @module GitHubNode.test
+ *
+ * Unit tests for GitHubNode. Every GitHub call is mocked through `global.fetch` —
+ * no test touches the network. Error tests follow the repo's canonical pattern:
+ * `expect.assertions(N)` + try/catch + `isCogniPipeError(err)` + `.code` + `.message`.
+ */
+
+import { GitHubNode } from '../src/index';
+import type {
+  GitHubCreateCommentOutput,
+  GitHubGetPrOutput,
+  GitHubIssueSummary,
+  GitHubListIssuesOutput,
+} from '../src/index';
+import { CogniPipeError, isCogniPipeError, COGNIPIPE_ERROR_CODES } from '@cognipipe/core';
+import type { IExecutionContext, NodeConfig } from '@cognipipe/types';
+import { URL } from 'node:url';
+
+const ORIGINAL_ENV = process.env;
+const mockCtx = {} as IExecutionContext;
+const TEST_TOKEN = 'ghp_never_leak_this_token_123';
+
+const listConfig = { action: 'list-issues', repo: 'acme/widgets' } as NodeConfig;
+const prConfig = { action: 'get-pr', repo: 'acme/widgets', number: 42 } as NodeConfig;
+const commentConfig = {
+  action: 'create-comment',
+  repo: 'acme/widgets',
+  issueNumber: 7,
+  body: 'LGTM!',
+} as NodeConfig;
+
+const rawIssue = {
+  number: 7,
+  title: 'Fix the flux capacitor',
+  state: 'open',
+  html_url: 'https://github.com/acme/widgets/issues/7',
+  user: { login: 'octocat' },
+  labels: [{ name: 'bug' }, { name: 'help wanted' }],
+  created_at: '2026-01-01T00:00:00Z',
+  updated_at: '2026-01-02T00:00:00Z',
+  body: 'It breaks at 88mph',
+};
+
+const rawClosedIssue = {
+  number: 8,
+  title: 'Ship the launch checklist',
+  state: 'closed',
+  html_url: 'https://github.com/acme/widgets/issues/8',
+  user: { login: 'hubot' },
+  labels: [],
+  created_at: '2026-02-01T00:00:00Z',
+  updated_at: '2026-02-02T00:00:00Z',
+  body: null,
+};
+
+const rawPullRequest = {
+  number: 42,
+  title: 'Add turbo mode',
+  state: 'closed',
+  draft: false,
+  merged: true,
+  user: { login: 'octocat' },
+  html_url: 'https://github.com/acme/widgets/pull/42',
+  body: null,
+  base: { ref: 'main' },
+  head: { ref: 'feat/turbo' },
+  additions: 120,
+  deletions: 30,
+  changed_files: 9,
+  created_at: '2026-03-01T00:00:00Z',
+  updated_at: '2026-03-02T00:00:00Z',
+};
+
+const rawComment = {
+  id: 123456,
+  html_url: 'https://github.com/acme/widgets/issues/7#issuecomment-123456',
+  created_at: '2026-03-03T00:00:00Z',
+};
+
+/** 2026-01-01T00:00:00.000Z, as GitHub reports it in `x-ratelimit-reset` (epoch seconds). */
+const RESET_EPOCH_SECONDS = 1_767_225_600;
+const RESET_ISO = new Date(RESET_EPOCH_SECONDS * 1000).toISOString();
+
+interface MockResponseInit {
+  status?: number;
+  headers?: Record<string, string>;
+  /** Overrides the text body; defaults to the JSON-serialized `body`. */
+  text?: string;
+}
+
+/** Makes the next fetch resolve with a response whose `ok` follows its status. */
+function mockFetch(body: unknown, init: MockResponseInit = {}): void {
+  const { status = 200, headers = {}, text } = init;
+  global.fetch = jest.fn().mockResolvedValue({
+    ok: status >= 200 && status < 300,
+    status,
+    headers: new Headers(headers),
+    json: async () => body,
+    text: async () => text ?? JSON.stringify(body),
+  } as unknown as Response);
+}
+
+/** Parses the first fetch call so tests can assert on the URL, method, headers and body. */
+function firstFetchCall(): {
+  url: URL;
+  init: { method: string; headers: Record<string, string>; body?: string };
+} {
+  const [rawUrl, init] = (global.fetch as jest.Mock).mock.calls[0] as [
+    string,
+    { method: string; headers: Record<string, string>; body?: string },
+  ];
+  return { url: new URL(rawUrl), init };
+}
+
+/** Everything a thrown error could leak a secret through. */
+function serializeError(err: CogniPipeError): string {
+  return JSON.stringify({
+    message: err.message,
+    context: err.context,
+    cause: err.cause instanceof Error ? err.cause.message : err.cause,
+  });
+}
+
+describe('GitHubNode', () => {
+  let node: GitHubNode;
+
+  beforeEach(() => {
+    node = new GitHubNode();
+    process.env = { ...ORIGINAL_ENV, GITHUB_TOKEN: TEST_TOKEN };
+    jest.resetAllMocks();
+    global.fetch = jest.fn();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  afterAll(() => {
+    process.env = ORIGINAL_ENV;
+  });
+
+  // ---------------------------------------------------------------------------
+  // list-issues
+  // ---------------------------------------------------------------------------
+
+  describe('list-issues', () => {
+    it('requests the correct URL, query string and headers', async () => {
+      mockFetch([rawIssue]);
+
+      await node.execute(
+        { ...listConfig, state: 'all', labels: ['a', 'b'], perPage: 50, page: 2 } as NodeConfig,
+        mockCtx,
+      );
+
+      const { url, init } = firstFetchCall();
+      expect(url.origin + url.pathname).toBe('https://api.github.com/repos/acme/widgets/issues');
+      expect(url.searchParams.get('state')).toBe('all');
+      expect(url.searchParams.get('labels')).toBe('a,b');
+      expect(url.searchParams.get('per_page')).toBe('50');
+      expect(url.searchParams.get('page')).toBe('2');
+      expect(init.method).toBe('GET');
+      expect(init.body).toBeUndefined();
+      expect(init.headers).toMatchObject({
+        Authorization: `Bearer ${TEST_TOKEN}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'cognipipe-node-github',
+      });
+      expect(init.headers['Content-Type']).toBeUndefined();
+    });
+
+    it('applies the defaults: state=open, per_page=30, page=1 and no labels parameter', async () => {
+      mockFetch([rawIssue]);
+
+      await node.execute(listConfig, mockCtx);
+
+      const { url } = firstFetchCall();
+      expect(url.searchParams.get('state')).toBe('open');
+      expect(url.searchParams.get('per_page')).toBe('30');
+      expect(url.searchParams.get('page')).toBe('1');
+      expect(url.searchParams.has('labels')).toBe(false);
+    });
+
+    it('omits the labels parameter for an empty labels array', async () => {
+      mockFetch([rawIssue]);
+
+      await node.execute({ ...listConfig, labels: [] } as NodeConfig, mockCtx);
+
+      expect(firstFetchCall().url.searchParams.has('labels')).toBe(false);
+    });
+
+    it('maps issues, counts them and formats the text digest', async () => {
+      mockFetch([rawIssue, rawClosedIssue]);
+
+      const result = (await node.execute(listConfig, mockCtx)) as GitHubListIssuesOutput;
+
+      expect(result.action).toBe('list-issues');
+      expect(result.count).toBe(2);
+      expect(result.text).toBe(
+        '#7 [open] Fix the flux capacitor\n#8 [closed] Ship the launch checklist',
+      );
+      expect(result.issues).toEqual([
+        {
+          number: 7,
+          title: 'Fix the flux capacitor',
+          state: 'open',
+          url: 'https://github.com/acme/widgets/issues/7',
+          author: 'octocat',
+          labels: ['bug', 'help wanted'],
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-02T00:00:00Z',
+          body: 'It breaks at 88mph',
+        },
+        {
+          number: 8,
+          title: 'Ship the launch checklist',
+          state: 'closed',
+          url: 'https://github.com/acme/widgets/issues/8',
+          author: 'hubot',
+          labels: [],
+          createdAt: '2026-02-01T00:00:00Z',
+          updatedAt: '2026-02-02T00:00:00Z',
+          body: null,
+        },
+      ]);
+    });
+
+    it('filters out pull requests and counts only the issues left', async () => {
+      mockFetch([
+        rawIssue,
+        {
+          ...rawIssue,
+          number: 9,
+          title: 'Actually a pull request',
+          pull_request: { url: 'https://api.github.com/repos/acme/widgets/pulls/9' },
+        },
+        rawClosedIssue,
+      ]);
+
+      const result = (await node.execute(listConfig, mockCtx)) as GitHubListIssuesOutput;
+
+      expect(result.count).toBe(2);
+      expect(result.issues.map(issue => issue.number)).toEqual([7, 8]);
+      expect(result.text).not.toContain('#9');
+    });
+
+    it('returns count 0 and an empty text for an empty array', async () => {
+      mockFetch([]);
+
+      const result = (await node.execute(listConfig, mockCtx)) as GitHubListIssuesOutput;
+
+      expect(result.issues).toEqual([]);
+      expect(result.count).toBe(0);
+      expect(result.text).toBe('');
+    });
+
+    it('returns count 0 and an empty text when every item is a pull request', async () => {
+      mockFetch([{ ...rawIssue, pull_request: {} }]);
+
+      const result = (await node.execute(listConfig, mockCtx)) as GitHubListIssuesOutput;
+
+      expect(result.count).toBe(0);
+      expect(result.text).toBe('');
+    });
+
+    it('keeps a null body as null and treats an absent body as null', async () => {
+      const { body: _omitted, ...issueWithoutBody } = rawIssue;
+      mockFetch([rawClosedIssue, issueWithoutBody]);
+
+      const result = (await node.execute(listConfig, mockCtx)) as GitHubListIssuesOutput;
+
+      expect(result.issues.map((issue: GitHubIssueSummary) => issue.body)).toEqual([null, null]);
+    });
+
+    it('reports a deleted account (user: null) as "ghost" instead of failing the whole list', async () => {
+      mockFetch([{ ...rawIssue, user: null }]);
+
+      const result = (await node.execute(listConfig, mockCtx)) as GitHubListIssuesOutput;
+
+      expect(result.issues[0]?.author).toBe('ghost');
+    });
+
+    it('accepts labels sent as plain strings as well as objects', async () => {
+      mockFetch([{ ...rawIssue, labels: ['bug', { name: 'help wanted' }] }]);
+
+      const result = (await node.execute(listConfig, mockCtx)) as GitHubListIssuesOutput;
+
+      expect(result.issues[0]?.labels).toEqual(['bug', 'help wanted']);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // get-pr
+  // ---------------------------------------------------------------------------
+
+  describe('get-pr', () => {
+    it('requests the pulls endpoint and maps every field', async () => {
+      mockFetch(rawPullRequest);
+
+      const result = (await node.execute(prConfig, mockCtx)) as GitHubGetPrOutput;
+
+      const { url, init } = firstFetchCall();
+      expect(url.origin + url.pathname).toBe('https://api.github.com/repos/acme/widgets/pulls/42');
+      expect(url.search).toBe('');
+      expect(init.method).toBe('GET');
+      expect(init.headers['Content-Type']).toBeUndefined();
+      expect(result.action).toBe('get-pr');
+      expect(result.pullRequest).toEqual({
+        number: 42,
+        title: 'Add turbo mode',
+        state: 'closed',
+        draft: false,
+        merged: true,
+        author: 'octocat',
+        url: 'https://github.com/acme/widgets/pull/42',
+        body: null,
+        baseRef: 'main',
+        headRef: 'feat/turbo',
+        additions: 120,
+        deletions: 30,
+        changedFiles: 9,
+        createdAt: '2026-03-01T00:00:00Z',
+        updatedAt: '2026-03-02T00:00:00Z',
+      });
+    });
+
+    it('keeps a string body and the draft flag', async () => {
+      mockFetch({ ...rawPullRequest, draft: true, merged: false, body: 'Work in progress' });
+
+      const result = (await node.execute(prConfig, mockCtx)) as GitHubGetPrOutput;
+
+      expect(result.pullRequest.draft).toBe(true);
+      expect(result.pullRequest.merged).toBe(false);
+      expect(result.pullRequest.body).toBe('Work in progress');
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // create-comment
+  // ---------------------------------------------------------------------------
+
+  describe('create-comment', () => {
+    it('POSTs { body } to the issue comments endpoint and returns id, url and createdAt on 201', async () => {
+      mockFetch(rawComment, { status: 201 });
+
+      const result = (await node.execute(commentConfig, mockCtx)) as GitHubCreateCommentOutput;
+
+      const { url, init } = firstFetchCall();
+      expect(url.origin + url.pathname).toBe(
+        'https://api.github.com/repos/acme/widgets/issues/7/comments',
+      );
+      expect(init.method).toBe('POST');
+      expect(init.headers['Content-Type']).toBe('application/json');
+      expect(init.headers).toMatchObject({
+        Authorization: `Bearer ${TEST_TOKEN}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'cognipipe-node-github',
+      });
+      expect(JSON.parse(init.body ?? '')).toEqual({ body: 'LGTM!' });
+      expect(result).toEqual({
+        action: 'create-comment',
+        id: 123456,
+        url: 'https://github.com/acme/widgets/issues/7#issuecomment-123456',
+        createdAt: '2026-03-03T00:00:00Z',
+      });
+    });
+
+    it('accepts a body of exactly 65536 characters', async () => {
+      mockFetch(rawComment, { status: 201 });
+
+      await node.execute({ ...commentConfig, body: 'x'.repeat(65_536) } as NodeConfig, mockCtx);
+
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // baseUrl, tokenEnv, metadata, timers
+  // ---------------------------------------------------------------------------
+
+  describe('shared behaviour', () => {
+    it('supports a GitHub Enterprise Server baseUrl', async () => {
+      mockFetch([rawIssue]);
+
+      await node.execute(
+        { ...listConfig, baseUrl: 'https://ghe.example.com/api/v3' } as NodeConfig,
+        mockCtx,
+      );
+
+      const { url } = firstFetchCall();
+      expect(url.origin + url.pathname).toBe(
+        'https://ghe.example.com/api/v3/repos/acme/widgets/issues',
+      );
+    });
+
+    it('does not double the slash when baseUrl ends with "/"', async () => {
+      mockFetch(rawPullRequest);
+
+      await node.execute(
+        { ...prConfig, baseUrl: 'https://ghe.example.com/api/v3/' } as NodeConfig,
+        mockCtx,
+      );
+
+      const { url } = firstFetchCall();
+      expect(url.origin + url.pathname).toBe(
+        'https://ghe.example.com/api/v3/repos/acme/widgets/pulls/42',
+      );
+    });
+
+    it('reads the token from a custom tokenEnv', async () => {
+      process.env.MY_GH_TOKEN = 'custom-gh-token';
+      mockFetch([rawIssue]);
+
+      await node.execute({ ...listConfig, tokenEnv: 'MY_GH_TOKEN' } as NodeConfig, mockCtx);
+
+      expect(firstFetchCall().init.headers.Authorization).toBe('Bearer custom-gh-token');
+    });
+
+    it('exposes cogniNodeMeta.type as @cognipipe/node-github', () => {
+      expect(
+        (GitHubNode as unknown as { cogniNodeMeta?: { type: string } }).cogniNodeMeta?.type,
+      ).toBe('@cognipipe/node-github');
+    });
+
+    it('clears the request timeout after a successful response', async () => {
+      jest.useFakeTimers();
+      mockFetch([rawIssue]);
+
+      await node.execute(listConfig, mockCtx);
+
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('clears the request timeout after a failed response', async () => {
+      expect.assertions(2);
+      jest.useFakeTimers();
+      mockFetch({ message: 'Not Found' }, { status: 404 });
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+      }
+
+      expect(jest.getTimerCount()).toBe(0);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Config validation — NODE_CONFIG_INVALID, and fetch is never called
+  // ---------------------------------------------------------------------------
+
+  describe('config validation', () => {
+    it('throws NODE_CONFIG_INVALID when action is missing', async () => {
+      expect.assertions(4);
+
+      try {
+        await node.execute({ repo: 'acme/widgets' } as NodeConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+        expect((err as CogniPipeError).message).toContain('action');
+      }
+
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('throws NODE_CONFIG_INVALID for an unknown action and lists the valid ones', async () => {
+      expect.assertions(5);
+
+      try {
+        await node.execute({ ...listConfig, action: 'delete-repo' } as NodeConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+        expect((err as CogniPipeError).message).toContain('action');
+        expect((err as CogniPipeError).message).toContain('create-comment');
+      }
+
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it.each(['nope', 'a/b/c', '../x', './x', 'a/..', '..', 'a/b c', '/a', 'a/'])(
+      'throws NODE_CONFIG_INVALID for repo %j',
+      async repo => {
+        expect.assertions(4);
+
+        try {
+          await node.execute({ ...listConfig, repo } as NodeConfig, mockCtx);
+        } catch (err) {
+          expect(isCogniPipeError(err)).toBe(true);
+          expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+          expect((err as CogniPipeError).message).toContain('repo');
+        }
+
+        expect(global.fetch).not.toHaveBeenCalled();
+      },
+    );
+
+    it('throws NODE_CONFIG_INVALID when repo is missing', async () => {
+      expect.assertions(4);
+
+      try {
+        await node.execute({ action: 'list-issues' } as NodeConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+        expect((err as CogniPipeError).message).toContain('repo');
+      }
+
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it.each([0, 101, 1.5])('throws NODE_CONFIG_INVALID for perPage %s', async perPage => {
+      expect.assertions(4);
+
+      try {
+        await node.execute({ ...listConfig, perPage } as NodeConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+        expect((err as CogniPipeError).message).toContain('perPage');
+      }
+
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('throws NODE_CONFIG_INVALID for page 0', async () => {
+      expect.assertions(4);
+
+      try {
+        await node.execute({ ...listConfig, page: 0 } as NodeConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+        expect((err as CogniPipeError).message).toContain('page');
+      }
+
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('throws NODE_CONFIG_INVALID for an unknown state', async () => {
+      expect.assertions(4);
+
+      try {
+        await node.execute({ ...listConfig, state: 'merged' } as NodeConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+        expect((err as CogniPipeError).message).toContain('state');
+      }
+
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it.each([0, -1, 1.5])('throws NODE_CONFIG_INVALID for get-pr number %s', async number => {
+      expect.assertions(4);
+
+      try {
+        await node.execute({ ...prConfig, number } as NodeConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+        expect((err as CogniPipeError).message).toContain('number');
+      }
+
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it.each([0, 2.5])(
+      'throws NODE_CONFIG_INVALID for create-comment issueNumber %s',
+      async issueNumber => {
+        expect.assertions(4);
+
+        try {
+          await node.execute({ ...commentConfig, issueNumber } as NodeConfig, mockCtx);
+        } catch (err) {
+          expect(isCogniPipeError(err)).toBe(true);
+          expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+          expect((err as CogniPipeError).message).toContain('issueNumber');
+        }
+
+        expect(global.fetch).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ['empty', ''],
+      ['longer than 65536 characters', 'x'.repeat(65_537)],
+    ])('throws NODE_CONFIG_INVALID for a comment body that is %s', async (_label, body) => {
+      expect.assertions(4);
+
+      try {
+        await node.execute({ ...commentConfig, body } as NodeConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+        expect((err as CogniPipeError).message).toContain('body');
+      }
+
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('throws NODE_CONFIG_INVALID for a non-https baseUrl', async () => {
+      expect.assertions(5);
+
+      try {
+        await node.execute(
+          { ...listConfig, baseUrl: 'http://ghe.example.com/api/v3' } as NodeConfig,
+          mockCtx,
+        );
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+        expect((err as CogniPipeError).message).toContain('https');
+        expect((err as CogniPipeError).message).not.toContain(TEST_TOKEN);
+      }
+
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('throws NODE_CONFIG_INVALID for a baseUrl that is not a URL', async () => {
+      expect.assertions(4);
+
+      try {
+        await node.execute({ ...listConfig, baseUrl: 'not-a-url' } as NodeConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+        expect((err as CogniPipeError).message).toContain('baseUrl');
+      }
+
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('throws NODE_CONFIG_INVALID naming the variable when GITHUB_TOKEN is unset, without calling fetch', async () => {
+      expect.assertions(5);
+      delete process.env.GITHUB_TOKEN;
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+        expect((err as CogniPipeError).message).toContain('GITHUB_TOKEN');
+        expect((err as CogniPipeError).message).not.toContain(TEST_TOKEN);
+      }
+
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('throws NODE_CONFIG_INVALID naming a custom tokenEnv when that variable is unset', async () => {
+      expect.assertions(5);
+      delete process.env.MISSING_GH_VAR;
+
+      try {
+        await node.execute({ ...listConfig, tokenEnv: 'MISSING_GH_VAR' } as NodeConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+        expect((err as CogniPipeError).message).toContain('MISSING_GH_VAR');
+        expect((err as CogniPipeError).message).not.toContain('GITHUB_TOKEN');
+      }
+
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('treats an empty token variable as unset', async () => {
+      expect.assertions(4);
+      process.env.GITHUB_TOKEN = '';
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+        expect((err as CogniPipeError).message).toContain('GITHUB_TOKEN');
+      }
+
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // HTTP failures — STEP_EXECUTION_FAILED
+  // ---------------------------------------------------------------------------
+
+  describe('HTTP errors', () => {
+    it('throws STEP_EXECUTION_FAILED naming the token variable on 401', async () => {
+      expect.assertions(5);
+      mockFetch({ message: 'Bad credentials' }, { status: 401 });
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('401');
+        expect((err as CogniPipeError).message).toContain('GITHUB_TOKEN');
+      }
+
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('names a custom tokenEnv in the 401 message', async () => {
+      expect.assertions(3);
+      process.env.MY_GH_TOKEN = 'custom-gh-token';
+      mockFetch({ message: 'Bad credentials' }, { status: 401 });
+
+      try {
+        await node.execute({ ...listConfig, tokenEnv: 'MY_GH_TOKEN' } as NodeConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).message).toContain('MY_GH_TOKEN');
+        expect((err as CogniPipeError).message).not.toContain('custom-gh-token');
+      }
+    });
+
+    it('throws STEP_EXECUTION_FAILED that mentions private-repo access on 404', async () => {
+      expect.assertions(5);
+      mockFetch({ message: 'Not Found' }, { status: 404 });
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('404');
+        expect((err as CogniPipeError).message).toContain('acme/widgets');
+        expect((err as CogniPipeError).message).toContain('private');
+      }
+    });
+
+    it.each([403, 429])(
+      'throws STEP_EXECUTION_FAILED with the reset time as ISO 8601 on %s with x-ratelimit-remaining: 0',
+      async status => {
+        expect.assertions(4);
+        mockFetch(
+          { message: 'API rate limit exceeded' },
+          {
+            status,
+            headers: {
+              'x-ratelimit-remaining': '0',
+              'x-ratelimit-reset': String(RESET_EPOCH_SECONDS),
+            },
+          },
+        );
+
+        try {
+          await node.execute(listConfig, mockCtx);
+        } catch (err) {
+          expect(isCogniPipeError(err)).toBe(true);
+          expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+          expect((err as CogniPipeError).message).toContain(String(status));
+          expect((err as CogniPipeError).message).toContain(RESET_ISO);
+        }
+      },
+    );
+
+    it('says the reset time is unknown when x-ratelimit-reset is missing', async () => {
+      expect.assertions(4);
+      mockFetch(
+        { message: 'API rate limit exceeded' },
+        { status: 403, headers: { 'x-ratelimit-remaining': '0' } },
+      );
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('unknown time');
+        expect((err as CogniPipeError).message).not.toContain('1970');
+      }
+    });
+
+    it('says the reset time is unknown when x-ratelimit-reset is not a number', async () => {
+      expect.assertions(3);
+      mockFetch(
+        { message: 'API rate limit exceeded' },
+        {
+          status: 429,
+          headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': 'soon' },
+        },
+      );
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('unknown time');
+      }
+    });
+
+    it("treats a 403 that is not a rate limit as a generic failure carrying GitHub's message", async () => {
+      expect.assertions(5);
+      mockFetch(
+        { message: 'Resource not accessible by personal access token' },
+        { status: 403, headers: { 'x-ratelimit-remaining': '4999' } },
+      );
+
+      try {
+        await node.execute(commentConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('403');
+        expect((err as CogniPipeError).message).toContain('Resource not accessible');
+        expect((err as CogniPipeError).message).not.toContain('rate limit');
+      }
+    });
+
+    it("includes GitHub's message on 422", async () => {
+      expect.assertions(4);
+      mockFetch({ message: 'Validation Failed', errors: [] }, { status: 422 });
+
+      try {
+        await node.execute(commentConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('422');
+        expect((err as CogniPipeError).message).toContain('Validation Failed');
+      }
+    });
+
+    it('falls back to the raw text on a 422 whose body is not JSON', async () => {
+      expect.assertions(3);
+      mockFetch(null, { status: 422, text: 'plain error text' });
+
+      try {
+        await node.execute(commentConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('plain error text');
+      }
+    });
+
+    it('falls back to the raw text when a JSON error body has no message', async () => {
+      expect.assertions(3);
+      mockFetch(null, { status: 500, text: '{"oops":true}' });
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('{"oops":true}');
+      }
+    });
+
+    it('throws STEP_EXECUTION_FAILED with the status on 500', async () => {
+      expect.assertions(4);
+      mockFetch({ message: 'Server Error' }, { status: 500 });
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('500');
+        expect((err as CogniPipeError).message).toContain('Server Error');
+      }
+    });
+
+    it('still reports the status when the error body cannot be read', async () => {
+      expect.assertions(3);
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 502,
+        headers: new Headers(),
+        json: async () => ({}),
+        text: async () => {
+          throw new Error('socket hang up');
+        },
+      } as unknown as Response);
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('502');
+      }
+    });
+
+    it('throws STEP_EXECUTION_FAILED when create-comment receives 200 instead of 201', async () => {
+      expect.assertions(4);
+      mockFetch(rawComment, { status: 200 });
+
+      try {
+        await node.execute(commentConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('200');
+        expect((err as CogniPipeError).message).toContain('201');
+      }
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Network failures, timeouts and unusable bodies — STEP_EXECUTION_FAILED
+  // ---------------------------------------------------------------------------
+
+  describe('transport errors', () => {
+    it('throws STEP_EXECUTION_FAILED with the original error as cause on a network failure', async () => {
+      expect.assertions(5);
+      const networkError = new Error('ECONNREFUSED');
+      global.fetch = jest.fn().mockRejectedValue(networkError);
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('ECONNREFUSED');
+        expect((err as CogniPipeError).cause).toBe(networkError);
+      }
+
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('stringifies a non-Error rejection from fetch', async () => {
+      expect.assertions(4);
+      global.fetch = jest.fn().mockRejectedValue('raw string failure');
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('raw string failure');
+        expect((err as CogniPipeError).cause).toBeUndefined();
+      }
+    });
+
+    it('throws STEP_EXECUTION_FAILED with the abort as cause when the request times out', async () => {
+      expect.assertions(5);
+      jest.useFakeTimers();
+      global.fetch = jest.fn().mockImplementation((_url: string, init?: RequestInit) => {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('The operation was aborted.', 'AbortError'));
+          });
+        });
+      });
+
+      const pending = node.execute(listConfig, mockCtx);
+      jest.advanceTimersByTime(30_000);
+
+      try {
+        await pending;
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('timed out after 30000ms');
+        expect((err as CogniPipeError).cause).toBeInstanceOf(DOMException);
+      }
+
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('does not time out before 30 seconds have passed', async () => {
+      expect.assertions(1);
+      jest.useFakeTimers();
+      let signal: AbortSignal | undefined;
+      global.fetch = jest.fn().mockImplementation((_url: string, init?: RequestInit) => {
+        signal = init?.signal ?? undefined;
+        return new Promise(() => undefined);
+      });
+
+      void node.execute(listConfig, mockCtx);
+      jest.advanceTimersByTime(29_999);
+
+      expect(signal?.aborted).toBe(false);
+    });
+
+    it('reports a timeout when the response body read is aborted', async () => {
+      expect.assertions(4);
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => {
+          throw new DOMException('The operation was aborted.', 'AbortError');
+        },
+        text: async () => '',
+      } as unknown as Response);
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('timed out');
+        expect((err as CogniPipeError).cause).toBeDefined();
+      }
+    });
+
+    it('throws STEP_EXECUTION_FAILED when a success body is not JSON', async () => {
+      expect.assertions(4);
+      const parseError = new SyntaxError('Unexpected token < in JSON at position 0');
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => {
+          throw parseError;
+        },
+        text: async () => '<html>Bad gateway</html>',
+      } as unknown as Response);
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('JSON');
+        expect((err as CogniPipeError).cause).toBe(parseError);
+      }
+    });
+
+    it('stringifies a non-Error thrown while parsing the body', async () => {
+      expect.assertions(3);
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => {
+          throw 'raw json failure';
+        },
+        text: async () => '',
+      } as unknown as Response);
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('raw json failure');
+      }
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Success bodies that are missing what this node relies on
+  // ---------------------------------------------------------------------------
+
+  describe('incomplete responses', () => {
+    const { number: _n, ...issueWithoutNumber } = rawIssue;
+    const { user: _u, ...issueWithoutUser } = rawIssue;
+    const { changed_files: _c, ...prWithoutChangedFiles } = rawPullRequest;
+    const { html_url: _h, ...commentWithoutUrl } = rawComment;
+
+    it.each([
+      ['an issue is an empty object', listConfig, [{}], 200],
+      ['an issue has no number', listConfig, [issueWithoutNumber], 200],
+      ['an issue has no user', listConfig, [issueWithoutUser], 200],
+      ['an issue user has no login', listConfig, [{ ...rawIssue, user: {} }], 200],
+      ['issue labels is not an array', listConfig, [{ ...rawIssue, labels: 'bug' }], 200],
+      ['an issue label has no name', listConfig, [{ ...rawIssue, labels: [{}] }], 200],
+      ['an issue body is a number', listConfig, [{ ...rawIssue, body: 123 }], 200],
+      ['the issues list is not an array', listConfig, { message: 'surprise' }, 200],
+      ['an issues item is not an object', listConfig, [42], 200],
+      ['the pull request is an empty object', prConfig, {}, 200],
+      ['the pull request has no changed_files', prConfig, prWithoutChangedFiles, 200],
+      ['the pull request base has no ref', prConfig, { ...rawPullRequest, base: {} }, 200],
+      ['the pull request head is missing', prConfig, { ...rawPullRequest, head: undefined }, 200],
+      [
+        'the pull request draft is not a boolean',
+        prConfig,
+        { ...rawPullRequest, draft: 'no' },
+        200,
+      ],
+      ['the pull request is not an object', prConfig, [rawPullRequest], 200],
+      ['the comment id is not a number', commentConfig, { ...rawComment, id: 'nope' }, 201],
+      ['the comment has no html_url', commentConfig, commentWithoutUrl, 201],
+      ['the comment is null', commentConfig, null, 201],
+    ])('throws STEP_EXECUTION_FAILED when %s', async (_label, config, body, status) => {
+      expect.assertions(4);
+      mockFetch(body, { status });
+
+      try {
+        await node.execute(config as NodeConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('incomplete');
+      }
+
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Error-message hygiene: truncation and the token
+  // ---------------------------------------------------------------------------
+
+  describe('error messages', () => {
+    it('truncates a 5000-character error body to 500 characters in the message', async () => {
+      expect.assertions(5);
+      mockFetch(null, { status: 500, text: 'x'.repeat(5_000) });
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('x'.repeat(500));
+        expect((err as CogniPipeError).message).not.toContain('x'.repeat(501));
+        expect((err as CogniPipeError).message).toContain('truncated');
+      }
+    });
+
+    it("truncates an oversized message inside GitHub's JSON error body", async () => {
+      expect.assertions(3);
+      mockFetch({ message: 'y'.repeat(5_000) }, { status: 422 });
+
+      try {
+        await node.execute(commentConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).message).not.toContain('y'.repeat(501));
+        expect((err as CogniPipeError).message.length).toBeLessThan(700);
+      }
+    });
+
+    it('redacts the token if an intermediary echoes it back in an error body', async () => {
+      expect.assertions(4);
+      mockFetch(null, { status: 500, text: `proxy debug: Authorization: Bearer ${TEST_TOKEN}` });
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).message).toContain('[redacted]');
+        expect(serializeError(err as CogniPipeError)).not.toContain(TEST_TOKEN);
+        expect((err as CogniPipeError).message).toContain('500');
+      }
+    });
+
+    it('redacts the token if a network error message contains it', async () => {
+      expect.assertions(3);
+      global.fetch = jest.fn().mockRejectedValue(new Error(`connect failed (token=${TEST_TOKEN})`));
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).message).toContain('[redacted]');
+        expect((err as CogniPipeError).message).not.toContain(TEST_TOKEN);
+      }
+    });
+
+    const failureScenarios: Array<[string, () => void]> = [
+      ['401', () => mockFetch({ message: 'Bad credentials' }, { status: 401 })],
+      ['404', () => mockFetch({ message: 'Not Found' }, { status: 404 })],
+      [
+        'a rate limit',
+        () =>
+          mockFetch(
+            { message: 'API rate limit exceeded' },
+            {
+              status: 403,
+              headers: {
+                'x-ratelimit-remaining': '0',
+                'x-ratelimit-reset': String(RESET_EPOCH_SECONDS),
+              },
+            },
+          ),
+      ],
+      ['422', () => mockFetch({ message: 'Validation Failed' }, { status: 422 })],
+      ['500', () => mockFetch({ message: 'Server Error' }, { status: 500 })],
+      ['a 200 where 201 is required', () => mockFetch(rawComment, { status: 200 })],
+      ['an incomplete body', () => mockFetch({}, { status: 201 })],
+      [
+        'a network failure',
+        () => {
+          global.fetch = jest.fn().mockRejectedValue(new Error('ECONNRESET'));
+        },
+      ],
+    ];
+
+    it.each(failureScenarios)(
+      'never includes the token in the message, context or cause for %s',
+      async (_label, arrange) => {
+        expect.assertions(3);
+        arrange();
+
+        try {
+          await node.execute(commentConfig, mockCtx);
+        } catch (err) {
+          expect(isCogniPipeError(err)).toBe(true);
+          expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+          expect(serializeError(err as CogniPipeError)).not.toContain(TEST_TOKEN);
+        }
+      },
+    );
+  });
+});

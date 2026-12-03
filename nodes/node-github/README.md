@@ -1,0 +1,189 @@
+# @cognipipe/node-github
+
+GitHub integration node for CogniPipe workflows. Lists issues, reads a pull request and posts a
+comment through the GitHub REST API, using Node's built-in `fetch` — no Octokit dependency.
+
+> **Status:** private package, not yet published to npm. First-publish and
+> Trusted Publisher setup on npmjs.com is a maintainer task tracked
+> separately — this package stays `"private": true` until that's done.
+
+## GitHubNode
+
+### Usage
+
+```yaml
+steps:
+  - name: fetch-issues
+    uses: '@cognipipe/node-github'
+    config:
+      action: list-issues
+      repo: your-org/your-repo
+      state: open
+      labels: ['bug']
+
+  - name: summarize
+    uses: '@cognipipe/node-openai'
+    dependsOn: ['fetch-issues']
+    config:
+      model: gpt-4o
+      prompt: 'Summarize these issues into a daily digest: {{ steps.fetch-issues.output.text }}'
+      apiKeyEnv: OPENAI_API_KEY
+
+  - name: post-digest
+    uses: '@cognipipe/node-github'
+    dependsOn: ['summarize']
+    config:
+      action: create-comment
+      repo: your-org/your-repo
+      issueNumber: 1
+      body: '{{ steps.summarize.output.content }}'
+```
+
+> **Interpolate `text`, not `issues`.** The engine's `{{ }}` interpolation converts values with
+> `String()`, so `{{ steps.fetch-issues.output.issues }}` — an array of objects — becomes
+> `[object Object]` inside a prompt. `list-issues` therefore also returns `text`, a pre-formatted
+> string that is safe to interpolate.
+
+### Config
+
+`action` is **required** and selects which of the three shapes below applies. An unknown or missing
+`action` throws `CogniPipeError(NODE_CONFIG_INVALID)`.
+
+#### Every action
+
+| Field      | Type                                            | Required | Default                    | Notes                                                                                                                                                                                   |
+| ---------- | ----------------------------------------------- | -------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `action`   | `'list-issues' \| 'get-pr' \| 'create-comment'` | ✅       | —                          | Selects the action.                                                                                                                                                                     |
+| `repo`     | `string`                                        | ✅       | —                          | `'owner/name'`. Must match `/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/`, and neither segment may be `.` or `..` — the value is placed into the request path, so this prevents path traversal. |
+| `tokenEnv` | `string`                                        | —        | `'GITHUB_TOKEN'`           | **Name** of the env var holding your GitHub token. The node reads `process.env[tokenEnv]` — never put a raw token in config.                                                            |
+| `baseUrl`  | `string` (URL)                                  | —        | `'https://api.github.com'` | Override for GitHub Enterprise Server, e.g. `https://ghe.example.com/api/v3`. **Must be `https://`** so the token is never sent in cleartext.                                           |
+
+#### `action: list-issues`
+
+`GET /repos/{owner}/{repo}/issues`
+
+| Field     | Type                          | Required | Default  | Notes                                           |
+| --------- | ----------------------------- | -------- | -------- | ----------------------------------------------- |
+| `state`   | `'open' \| 'closed' \| 'all'` | —        | `'open'` | Sent as the `state` query parameter.            |
+| `labels`  | `string[]`                    | —        | —        | Comma-joined into the `labels` query parameter. |
+| `perPage` | `number` (integer, 1–100)     | —        | `30`     | Sent as `per_page`.                             |
+| `page`    | `number` (integer, ≥ 1)       | —        | `1`      | Sent as `page`.                                 |
+
+#### `action: get-pr`
+
+`GET /repos/{owner}/{repo}/pulls/{number}`
+
+| Field    | Type                    | Required | Default | Notes                |
+| -------- | ----------------------- | -------- | ------- | -------------------- |
+| `number` | `number` (positive int) | ✅       | —       | Pull request number. |
+
+#### `action: create-comment`
+
+`POST /repos/{owner}/{repo}/issues/{number}/comments` — works for **issues and pull requests**,
+because GitHub models a pull request's conversation as issue comments.
+
+| Field         | Type                     | Required | Default | Notes                              |
+| ------------- | ------------------------ | -------- | ------- | ---------------------------------- |
+| `issueNumber` | `number` (positive int)  | ✅       | —       | Issue or pull request number.      |
+| `body`        | `string` (1–65536 chars) | ✅       | —       | Comment text. Markdown is allowed. |
+
+### Output
+
+#### `list-issues`
+
+```yaml
+action: list-issues
+issues: [...] # GitHubIssueSummary[]
+count: 2
+text: |-
+  #7 [open] Fix the flux capacitor
+  #8 [closed] Ship the launch checklist
+```
+
+- `issues` — `GitHubIssueSummary[]`, each `{ number, title, state, url, author, labels, createdAt, updatedAt, body }`.
+  `url` is the issue's browser URL (`html_url`), `labels` is a list of label names, `body` is `string | null`,
+  and `author` is `'ghost'` when the account has been deleted.
+- `count` — the number of issues **after** pull requests were filtered out.
+- `text` — one line per issue, `#<number> [<state>] <title>`, joined by `\n`; an empty string when there are no issues.
+
+GitHub's issues endpoint also returns pull requests (items carrying a `pull_request` key). This node
+filters them out. Because GitHub paginates **before** that filter runs, a page can hold fewer than
+`perPage` issues — even none — while later pages still have more, so don't treat `count < perPage` as
+an end-of-list signal.
+
+#### `get-pr`
+
+- `action` — `'get-pr'`.
+- `pullRequest` — `GitHubPullRequestSummary`:
+  `{ number, title, state, draft, merged, author, url, body, baseRef, headRef, additions, deletions, changedFiles, createdAt, updatedAt }`.
+  A merged pull request has `state: 'closed'` and `merged: true`. `body` is `string | null`.
+
+#### `create-comment`
+
+- `action` — `'create-comment'`.
+- `id` — the new comment's ID.
+- `url` — the comment's browser URL (`html_url`).
+- `createdAt` — ISO 8601 timestamp.
+
+Downstream steps can read these via, for example:
+
+```yaml
+body: '{{ steps.fetch-pr.output.pullRequest.title }} (+{{ steps.fetch-pr.output.pullRequest.additions }})'
+```
+
+### Token scopes
+
+The token is read from the environment variable named by `tokenEnv` (default `GITHUB_TOKEN`, already
+listed in the repo's `.env.example`).
+
+| Action           | Fine-grained token / GitHub App                                  | Classic token                                    |
+| ---------------- | ---------------------------------------------------------------- | ------------------------------------------------ |
+| `list-issues`    | **Issues: read**                                                 | `repo` (private repos) or `public_repo` (public) |
+| `get-pr`         | **Pull requests: read**                                          | `repo` (private repos) or `public_repo` (public) |
+| `create-comment` | **Issues: write** or **Pull requests: write** (either one works) | `repo` (private repos) or `public_repo` (public) |
+
+The node always sends a token — a missing one is a config error, even for a public repository.
+
+### GitHub Enterprise Server
+
+```yaml
+config:
+  action: list-issues
+  repo: your-org/your-repo
+  baseUrl: 'https://ghe.example.com/api/v3'
+  tokenEnv: GHE_TOKEN
+```
+
+### Request headers
+
+Every call sends `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`,
+`X-GitHub-Api-Version: 2022-11-28` and `User-Agent: cognipipe-node-github` (GitHub rejects requests
+without a `User-Agent`). `create-comment` also sends `Content-Type: application/json`.
+
+## Errors
+
+All failures are `CogniPipeError`s whose messages say what to fix. The token never appears in a
+message or in `context`, and any response text echoed into a message is truncated to 500 characters.
+
+| Situation                                                                                                                                                                                           | Code                    |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------- |
+| Missing or unknown `action`, malformed `repo` (including `.` / `..` segments), out-of-range `perPage` / `page`, non-positive `number` / `issueNumber`, empty or oversized `body`, invalid `baseUrl` | `NODE_CONFIG_INVALID`   |
+| The `tokenEnv` variable is unset or empty (the message names the **variable**) — raised before any request is made                                                                                  | `NODE_CONFIG_INVALID`   |
+| `baseUrl` is not `https://`                                                                                                                                                                         | `NODE_CONFIG_INVALID`   |
+| `401` — bad or expired token (the message names the env var to check)                                                                                                                               | `STEP_EXECUTION_FAILED` |
+| `404` — wrong repo or number; for a private repo it also means the token cannot access it, and the message says so                                                                                  | `STEP_EXECUTION_FAILED` |
+| `403` / `429` with `x-ratelimit-remaining: 0` — the message includes the reset time from `x-ratelimit-reset` as ISO 8601                                                                            | `STEP_EXECUTION_FAILED` |
+| `422` — the message includes GitHub's own `message`                                                                                                                                                 | `STEP_EXECUTION_FAILED` |
+| Any other non-2xx status                                                                                                                                                                            | `STEP_EXECUTION_FAILED` |
+| `create-comment` receiving a success status other than `201`                                                                                                                                        | `STEP_EXECUTION_FAILED` |
+| Network failure or request timeout (30 s) — the original error is attached as `.cause`                                                                                                              | `STEP_EXECUTION_FAILED` |
+| A body that is not JSON, or a success body missing fields this node relies on ("incomplete response")                                                                                               | `STEP_EXECUTION_FAILED` |
+
+Retries are not performed in v1: a rate-limit or 5xx response is surfaced immediately.
+
+## Development
+
+```bash
+pnpm --filter @cognipipe/node-github build   # emits dist/ (ESM) and dist/cjs/ (CommonJS)
+pnpm --filter @cognipipe/node-github test    # jest --coverage, threshold 80%
+```
