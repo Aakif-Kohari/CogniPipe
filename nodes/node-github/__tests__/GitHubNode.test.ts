@@ -636,6 +636,23 @@ describe('GitHubNode', () => {
       expect(global.fetch).not.toHaveBeenCalled();
     });
 
+    it('does not echo a malformed baseUrl that contains credentials, in the message or the context', async () => {
+      expect.assertions(4);
+
+      try {
+        await node.execute(
+          { ...listConfig, baseUrl: 'https://user:s3cret@ghe.exa mple.com' } as NodeConfig,
+          mockCtx,
+        );
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+        expect(serializeError(err as CogniPipeError)).not.toContain('s3cret');
+      }
+
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
     it('throws NODE_CONFIG_INVALID naming the variable when GITHUB_TOKEN is unset, without calling fetch', async () => {
       expect.assertions(5);
       delete process.env.GITHUB_TOKEN;
@@ -711,6 +728,7 @@ describe('GitHubNode', () => {
 
     it('treats an inherited property name as an unset token variable, not a crash', async () => {
       expect.assertions(4);
+      Reflect.deleteProperty(process.env, 'toString');
 
       try {
         await node.execute({ ...listConfig, tokenEnv: 'toString' } as NodeConfig, mockCtx);
@@ -1074,81 +1092,39 @@ describe('GitHubNode', () => {
       }
     });
 
-    it('reports the later of Retry-After and the quota reset', async () => {
-      expect.assertions(5);
-      const resetIn = Math.floor(Date.now() / 1000) + 3600;
-      mockFetch(
-        { message: 'API rate limit exceeded' },
-        {
-          status: 429,
-          headers: {
-            'retry-after': '60',
-            'x-ratelimit-remaining': '0',
-            'x-ratelimit-reset': String(resetIn),
+    it.each([
+      ['60', 'wait 60 seconds and the quota resets at'],
+      ['1', 'wait 1 second and the quota resets at'],
+    ])(
+      'reports both deadlines when Retry-After is %s and the quota reset is present',
+      async (retryAfter, phrase) => {
+        expect.assertions(5);
+        mockFetch(
+          { message: 'API rate limit exceeded' },
+          {
+            status: 429,
+            headers: {
+              'retry-after': retryAfter,
+              'x-ratelimit-remaining': '0',
+              'x-ratelimit-reset': String(RESET_EPOCH_SECONDS),
+            },
           },
-        },
-      );
+        );
 
-      try {
-        await node.execute(listConfig, mockCtx);
-      } catch (err) {
-        expect(isCogniPipeError(err)).toBe(true);
-        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
-        expect((err as CogniPipeError).message).toContain('does not reset until');
-        expect((err as CogniPipeError).message).toContain(new Date(resetIn * 1000).toISOString());
-        expect((err as CogniPipeError).context).toMatchObject({ retryAfterSeconds: 60 });
-      }
-    });
-
-    it('reports a one-second Retry-After in the singular when the quota resets later', async () => {
-      expect.assertions(5);
-      const resetIn = Math.floor(Date.now() / 1000) + 3600;
-      mockFetch(
-        { message: 'API rate limit exceeded' },
-        {
-          status: 429,
-          headers: {
-            'retry-after': '1',
-            'x-ratelimit-remaining': '0',
-            'x-ratelimit-reset': String(resetIn),
-          },
-        },
-      );
-
-      try {
-        await node.execute(listConfig, mockCtx);
-      } catch (err) {
-        expect(isCogniPipeError(err)).toBe(true);
-        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
-        expect((err as CogniPipeError).message).toContain('Retry-After says 1 second,');
-        expect((err as CogniPipeError).message).not.toContain('1 seconds');
-        expect((err as CogniPipeError).message).toContain('does not reset until');
-      }
-    });
-
-    it('keeps the Retry-After message when the quota resets sooner', async () => {
-      expect.assertions(3);
-      const resetIn = Math.floor(Date.now() / 1000) + 5;
-      mockFetch(
-        { message: 'API rate limit exceeded' },
-        {
-          status: 403,
-          headers: {
-            'retry-after': '120',
-            'x-ratelimit-remaining': '0',
-            'x-ratelimit-reset': String(resetIn),
-          },
-        },
-      );
-
-      try {
-        await node.execute(listConfig, mockCtx);
-      } catch (err) {
-        expect(isCogniPipeError(err)).toBe(true);
-        expect((err as CogniPipeError).message).toContain('wait 120 seconds');
-        expect((err as CogniPipeError).message).not.toContain('does not reset until');
-      }
-    });
+        try {
+          await node.execute(listConfig, mockCtx);
+        } catch (err) {
+          expect(isCogniPipeError(err)).toBe(true);
+          expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+          expect((err as CogniPipeError).message).toContain(phrase);
+          expect((err as CogniPipeError).message).toContain(RESET_ISO);
+          expect((err as CogniPipeError).context).toMatchObject({
+            retryAfterSeconds: Number(retryAfter),
+            rateLimitResetAt: RESET_ISO,
+          });
+        }
+      },
+    );
 
     it('gives retry guidance for a secondary rate limit with no timing headers', async () => {
       expect.assertions(4);
@@ -1171,6 +1147,30 @@ describe('GitHubNode', () => {
         });
         expect(global.fetch).toHaveBeenCalledTimes(1);
       }
+    });
+
+    it('gives the one-minute guidance for a secondary limit even when the quota is exhausted with no reset', async () => {
+      expect.assertions(4);
+      mockFetch(
+        {
+          message:
+            'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.',
+        },
+        { status: 403, headers: { 'x-ratelimit-remaining': '0' } },
+      );
+
+      try {
+        await node.execute(listConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).message).toContain('at least one minute');
+        expect((err as CogniPipeError).context).toMatchObject({
+          status: 403,
+          minimumWaitSeconds: 60,
+        });
+      }
+
+      expect(global.fetch).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -1415,6 +1415,86 @@ describe('GitHubNode', () => {
   });
 
   // ---------------------------------------------------------------------------
+  // Redirects — only same-origin https hops are followed
+  // ---------------------------------------------------------------------------
+
+  describe('redirects', () => {
+    it('refuses a redirect to a non-https URL and does not follow it', async () => {
+      expect.assertions(5);
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 307,
+        headers: new Headers({
+          location: 'http://api.github.com/repos/acme/widgets/issues/7/comments',
+        }),
+        text: async () => '',
+      } as unknown as Response);
+
+      try {
+        await node.execute(commentConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('redirected');
+        expect((err as CogniPipeError).message).toContain('307');
+      }
+
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('follows a same-origin https redirect, preserving the method and body', async () => {
+      expect.assertions(5);
+      const target = 'https://api.github.com/repositories/1/issues/7/comments';
+      global.fetch = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 307,
+          headers: new Headers({ location: target }),
+          text: async () => '',
+        } as unknown as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 201,
+          headers: new Headers(),
+          text: async () => JSON.stringify(rawComment),
+        } as unknown as Response);
+
+      const result = (await node.execute(commentConfig, mockCtx)) as GitHubCreateCommentOutput;
+
+      expect(global.fetch).toHaveBeenCalledTimes(2);
+      const [secondUrl, secondInit] = (global.fetch as jest.Mock).mock.calls[1] as [
+        string,
+        { method: string; body?: string },
+      ];
+      expect(secondUrl).toBe(target);
+      expect(secondInit.method).toBe('POST');
+      expect(JSON.parse(secondInit.body ?? '')).toEqual({ body: 'LGTM!' });
+      expect(result.id).toBe(123456);
+    });
+
+    it('refuses a cross-origin https redirect', async () => {
+      expect.assertions(4);
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 307,
+        headers: new Headers({ location: 'https://evil.example.com/steal' }),
+        text: async () => '',
+      } as unknown as Response);
+
+      try {
+        await node.execute(commentConfig, mockCtx);
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        expect((err as CogniPipeError).message).toContain('redirected');
+      }
+
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
   // Success bodies that are missing what this node relies on
   // ---------------------------------------------------------------------------
 
@@ -1427,6 +1507,7 @@ describe('GitHubNode', () => {
     it.each([
       ['an issue is an empty object', listConfig, [{}], 200],
       ['an issue has no number', listConfig, [issueWithoutNumber], 200],
+      ['an issue number is negative', listConfig, [{ ...rawIssue, number: -1 }], 200],
       ['an issue has no user', listConfig, [issueWithoutUser], 200],
       ['an issue user has no login', listConfig, [{ ...rawIssue, user: {} }], 200],
       ['issue labels is not an array', listConfig, [{ ...rawIssue, labels: 'bug' }], 200],
@@ -1435,6 +1516,7 @@ describe('GitHubNode', () => {
       ['the issues list is not an array', listConfig, { message: 'surprise' }, 200],
       ['an issues item is not an object', listConfig, [42], 200],
       ['the pull request is an empty object', prConfig, {}, 200],
+      ['the pull request number is zero', prConfig, { ...rawPullRequest, number: 0 }, 200],
       ['the pull request has no changed_files', prConfig, prWithoutChangedFiles, 200],
       ['the pull request base has no ref', prConfig, { ...rawPullRequest, base: {} }, 200],
       ['the pull request head is missing', prConfig, { ...rawPullRequest, head: undefined }, 200],
@@ -1446,6 +1528,7 @@ describe('GitHubNode', () => {
       ],
       ['the pull request is not an object', prConfig, [rawPullRequest], 200],
       ['the comment id is not a number', commentConfig, { ...rawComment, id: 'nope' }, 201],
+      ['the comment id is not an integer', commentConfig, { ...rawComment, id: 1.5 }, 201],
       ['the comment has no html_url', commentConfig, commentWithoutUrl, 201],
       ['the comment is null', commentConfig, null, 201],
     ])('throws STEP_EXECUTION_FAILED when %s', async (_label, config, body, status) => {

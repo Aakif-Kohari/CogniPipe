@@ -8,7 +8,7 @@
 
 import { BaseNode, CogniNode, defineConfig } from '@cognipipe/sdk';
 import type { IExecutionContext, NodeConfig, NodeOutput } from '@cognipipe/types';
-import { CogniPipeError, COGNIPIPE_ERROR_CODES } from '@cognipipe/core';
+import { CogniPipeError, isCogniPipeError, COGNIPIPE_ERROR_CODES } from '@cognipipe/core';
 import { URL, URLSearchParams } from 'node:url';
 import { z } from 'zod';
 
@@ -195,6 +195,7 @@ const GITHUB_API_VERSION = '2022-11-28';
 // GitHub rejects any request that has no User-Agent header.
 const USER_AGENT = 'cognipipe-node-github';
 const DEFAULT_TIMEOUT_MS = 30_000;
+const MAX_REDIRECTS = 5;
 
 /** Maximum characters of a response body echoed into an error message. */
 const MAX_ERROR_BODY_CHARS = 500;
@@ -353,11 +354,11 @@ function buildHttpError(
     const resetAt = exhausted ? formatRateLimitReset(resetHeader) : UNKNOWN_TIME;
 
     if (retryAfter !== undefined) {
-      const retryAt = Date.now() + retryAfter * 1000;
-      const resetMs = resetAt === UNKNOWN_TIME ? undefined : Date.parse(resetAt);
-      if (resetMs !== undefined && resetMs > retryAt) {
+      // Both deadlines are reported as-is; the host clock is never compared with the
+      // server's reset time, so a skewed clock cannot pick the wrong deadline.
+      if (resetAt !== UNKNOWN_TIME) {
         return new CogniPipeError(
-          `GitHub API rate limit exceeded (HTTP ${status}). Retry-After says ${retryAfter} second${retryAfter === 1 ? '' : 's'}, but the quota does not reset until ${resetAt}. Wait until that time before retrying.`,
+          `GitHub API rate limit exceeded (HTTP ${status}). Retry-After asks you to wait ${retryAfter} second${retryAfter === 1 ? '' : 's'} and the quota resets at ${resetAt}. Wait for whichever is later before retrying.`,
           {
             code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
             context: { status, retryAfterSeconds: retryAfter, rateLimitResetAt: resetAt },
@@ -372,7 +373,7 @@ function buildHttpError(
         },
       );
     }
-    if (exhausted) {
+    if (exhausted && resetAt !== UNKNOWN_TIME) {
       return new CogniPipeError(
         `GitHub API rate limit exceeded (HTTP ${status}). The limit resets at ${resetAt}. Retry after that time, or use a token with a higher limit.`,
         {
@@ -388,6 +389,15 @@ function buildHttpError(
         {
           code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
           context: { status, minimumWaitSeconds: 60 },
+        },
+      );
+    }
+    if (exhausted) {
+      return new CogniPipeError(
+        `GitHub API rate limit exceeded (HTTP ${status}). The limit resets at ${resetAt}. Retry after that time, or use a token with a higher limit.`,
+        {
+          code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+          context: { status, rateLimitResetAt: resetAt },
         },
       );
     }
@@ -445,11 +455,41 @@ async function githubRequest(options: GitHubRequestOptions): Promise<unknown> {
   const timeoutId = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
 
   try {
-    let response: Response;
-    try {
-      response = await fetch(url, { method, headers, body, signal: controller.signal });
-    } catch (err) {
-      throw requestFailedError(err, token);
+    let currentUrl = url;
+    // Definite assignment: the loop always assigns `response` before it can break.
+    let response!: Response;
+    for (let hop = 0; ; hop += 1) {
+      try {
+        response = await fetch(currentUrl, {
+          method,
+          headers,
+          body,
+          signal: controller.signal,
+          redirect: 'manual',
+        });
+      } catch (err) {
+        throw requestFailedError(err, token);
+      }
+      const location =
+        response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
+      if (location === null) {
+        break;
+      }
+      const next = new URL(location, currentUrl);
+      if (
+        next.protocol !== 'https:' ||
+        next.origin !== new URL(currentUrl).origin ||
+        hop >= MAX_REDIRECTS
+      ) {
+        throw new CogniPipeError(
+          `GitHub API redirected (HTTP ${response.status}) to a different origin, a non-https URL or too many times. Refusing to follow it so the request body and token stay with the configured host.`,
+          {
+            code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+            context: { status: response.status },
+          },
+        );
+      }
+      currentUrl = next.toString();
     }
 
     if (!response.ok) {
@@ -529,6 +569,11 @@ function readBody(body: unknown): string | null | undefined {
   return typeof body === 'string' ? body : undefined;
 }
 
+/** GitHub identifiers (issue/PR numbers, comment ids) are positive safe integers. */
+function isPositiveSafeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
 /** Validates the fields this node relies on and maps one raw GitHub issue to {@link GitHubIssueSummary}. */
 function mapIssue(raw: unknown): GitHubIssueSummary {
   const issue = asRecord(raw);
@@ -540,7 +585,7 @@ function mapIssue(raw: unknown): GitHubIssueSummary {
     author === undefined ||
     labels === undefined ||
     body === undefined ||
-    typeof issue.number !== 'number' ||
+    !isPositiveSafeInteger(issue.number) ||
     typeof issue.title !== 'string' ||
     typeof issue.state !== 'string' ||
     typeof issue.html_url !== 'string' ||
@@ -575,7 +620,7 @@ function mapPullRequest(raw: unknown): GitHubPullRequestSummary {
     body === undefined ||
     typeof baseRef !== 'string' ||
     typeof headRef !== 'string' ||
-    typeof pr.number !== 'number' ||
+    !isPositiveSafeInteger(pr.number) ||
     typeof pr.title !== 'string' ||
     typeof pr.state !== 'string' ||
     typeof pr.draft !== 'boolean' ||
@@ -613,7 +658,7 @@ function mapComment(raw: unknown): Pick<GitHubCreateCommentOutput, 'id' | 'url' 
   const comment = asRecord(raw);
   if (
     comment === null ||
-    typeof comment.id !== 'number' ||
+    !isPositiveSafeInteger(comment.id) ||
     typeof comment.html_url !== 'string' ||
     typeof comment.created_at !== 'string'
   ) {
@@ -623,11 +668,31 @@ function mapComment(raw: unknown): Pick<GitHubCreateCommentOutput, 'id' | 'url' 
 }
 
 /**
+ * Config schema failures carry the full rejected value in `context.received`. Redact it for
+ * `baseUrl` (the only secret-bearing field) so a malformed URL with embedded credentials is
+ * never echoed. Other fields (repo, numbers, body) are not secrets and pass through unchanged.
+ */
+function parseConfig(config: NodeConfig) {
+  try {
+    return GitHubConfigParser.parse(config);
+  } catch (err) {
+    if (isCogniPipeError(err) && err.context?.['path'] === 'baseUrl') {
+      throw new CogniPipeError(err.message, {
+        code: err.code,
+        context: { path: 'baseUrl' },
+      });
+    }
+    throw err;
+  }
+}
+
+/**
  * GitHub REST API node.
  * Supports `list-issues`, `get-pr` and `create-comment`. Reads the token from
  * process.env[config.tokenEnv] — never accepts the token directly in config.
  *
  * @example
+ * The steps below are a fragment of a workflow; add a top-level name and a semver version to run it.
  * ```yaml
  * steps:
  *   - name: fetch-issues
@@ -647,7 +712,7 @@ function mapComment(raw: unknown): Pick<GitHubCreateCommentOutput, 'id' | 'url' 
 @CogniNode({ type: '@cognipipe/node-github', version: '1.0.0' })
 export class GitHubNode extends BaseNode {
   async execute(config: NodeConfig, _ctx: IExecutionContext): Promise<GitHubNodeOutput> {
-    const cfg = GitHubConfigParser.parse(config);
+    const cfg = parseConfig(config);
 
     // baseUrl is validated before the token read so a bad URL is reported even
     // when no token is set, and neither error ever echoes the raw URL value.
