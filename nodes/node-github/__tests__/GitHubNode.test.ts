@@ -1655,4 +1655,480 @@ describe('GitHubNode', () => {
       },
     );
   });
+
+  // ---------------------------------------------------------------------------
+  // create-issue and close-issue
+  // ---------------------------------------------------------------------------
+
+  describe('create-issue and close-issue', () => {
+    const createIssueConfig = {
+      action: 'create-issue',
+      repo: 'o/r',
+      title: 'Broken build',
+    } as NodeConfig;
+    const closeIssueConfig = { action: 'close-issue', repo: 'o/r', issueNumber: 7 } as NodeConfig;
+
+    const rawCreatedIssue = {
+      number: 12,
+      title: 'Broken build',
+      state: 'open',
+      html_url: 'https://github.com/o/r/issues/12',
+      user: { login: 'octocat' },
+    };
+    const rawClosedByAction = {
+      number: 7,
+      title: 'Old bug',
+      state: 'closed',
+      html_url: 'https://github.com/o/r/issues/7',
+    };
+
+    describe('create-issue', () => {
+      it('POSTs only the title when nothing optional is configured, and returns the issue on 201', async () => {
+        mockFetch(rawCreatedIssue, { status: 201 });
+
+        const result = await node.execute(createIssueConfig, mockCtx);
+
+        const { url, init } = firstFetchCall();
+        expect(url.origin + url.pathname).toBe('https://api.github.com/repos/o/r/issues');
+        expect(init.method).toBe('POST');
+        expect(init.headers).toEqual({
+          Authorization: `Bearer ${TEST_TOKEN}`,
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'cognipipe-node-github',
+          'Content-Type': 'application/json',
+        });
+        expect(init.body).toBe('{"title":"Broken build"}');
+        expect(result).toEqual({
+          action: 'create-issue',
+          number: 12,
+          url: 'https://github.com/o/r/issues/12',
+          title: 'Broken build',
+          state: 'open',
+        });
+      });
+
+      it('includes body, labels and assignees when configured', async () => {
+        mockFetch(rawCreatedIssue, { status: 201 });
+
+        await node.execute(
+          {
+            ...createIssueConfig,
+            body: 'Steps to reproduce',
+            labels: ['bug', 'help wanted'],
+            assignees: ['octocat'],
+          } as NodeConfig,
+          mockCtx,
+        );
+
+        expect(JSON.parse(firstFetchCall().init.body ?? '')).toEqual({
+          title: 'Broken build',
+          body: 'Steps to reproduce',
+          labels: ['bug', 'help wanted'],
+          assignees: ['octocat'],
+        });
+      });
+
+      it.each([
+        ['body', { body: 'text' }],
+        ['labels', { labels: ['bug'] }],
+        ['assignees', { assignees: ['octocat'] }],
+      ])('includes only %s when it is the only optional key configured', async (key, extra) => {
+        mockFetch(rawCreatedIssue, { status: 201 });
+
+        await node.execute({ ...createIssueConfig, ...extra } as NodeConfig, mockCtx);
+
+        const sent = JSON.parse(firstFetchCall().init.body ?? '') as Record<string, unknown>;
+        expect(Object.keys(sent).sort()).toEqual(['title', key].sort());
+      });
+
+      it('round-trips Unicode and emoji in title and body', async () => {
+        mockFetch(rawCreatedIssue, { status: 201 });
+        const title = 'Привет 世界 🚀 café';
+        const body = 'Ünïcödé ✅ 日本語 👩‍💻';
+
+        await node.execute({ ...createIssueConfig, title, body } as NodeConfig, mockCtx);
+
+        expect(JSON.parse(firstFetchCall().init.body ?? '')).toEqual({ title, body });
+      });
+
+      it('honours a custom baseUrl and tokenEnv', async () => {
+        process.env.GHE_TOKEN = 'ghe-secret';
+        mockFetch(rawCreatedIssue, { status: 201 });
+
+        await node.execute(
+          {
+            ...createIssueConfig,
+            baseUrl: 'https://ghe.example.com/api/v3/',
+            tokenEnv: 'GHE_TOKEN',
+          } as NodeConfig,
+          mockCtx,
+        );
+
+        const { url, init } = firstFetchCall();
+        expect(url.origin + url.pathname).toBe('https://ghe.example.com/api/v3/repos/o/r/issues');
+        expect(init.headers.Authorization).toBe('Bearer ghe-secret');
+      });
+
+      it('accepts a 256-character title, a 65536-character body and 10 assignees', async () => {
+        mockFetch(rawCreatedIssue, { status: 201 });
+
+        await node.execute(
+          {
+            ...createIssueConfig,
+            title: 't'.repeat(256),
+            body: 'b'.repeat(65_536),
+            assignees: Array.from({ length: 10 }, (_, i) => `user${i}`),
+          } as NodeConfig,
+          mockCtx,
+        );
+
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    describe('close-issue', () => {
+      it('PATCHes state closed with state_reason completed by default and returns the issue on 200', async () => {
+        mockFetch(rawClosedByAction, { status: 200 });
+
+        const result = await node.execute(closeIssueConfig, mockCtx);
+
+        const { url, init } = firstFetchCall();
+        expect(url.origin + url.pathname).toBe('https://api.github.com/repos/o/r/issues/7');
+        expect(init.method).toBe('PATCH');
+        expect(init.headers['Content-Type']).toBe('application/json');
+        expect(init.headers).toMatchObject({
+          Authorization: `Bearer ${TEST_TOKEN}`,
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'cognipipe-node-github',
+        });
+        expect(JSON.parse(init.body ?? '')).toEqual({
+          state: 'closed',
+          state_reason: 'completed',
+        });
+        expect(result).toEqual({
+          action: 'close-issue',
+          number: 7,
+          url: 'https://github.com/o/r/issues/7',
+          state: 'closed',
+        });
+      });
+
+      it('sends state_reason not_planned when reason is not_planned', async () => {
+        mockFetch(rawClosedByAction, { status: 200 });
+
+        await node.execute({ ...closeIssueConfig, reason: 'not_planned' } as NodeConfig, mockCtx);
+
+        expect(JSON.parse(firstFetchCall().init.body ?? '')).toEqual({
+          state: 'closed',
+          state_reason: 'not_planned',
+        });
+      });
+
+      it('returns normally when the response carries a pull_request key (closing a PR by number)', async () => {
+        mockFetch(
+          {
+            ...rawClosedByAction,
+            html_url: 'https://github.com/o/r/pull/7',
+            pull_request: { url: 'https://api.github.com/repos/o/r/pulls/7' },
+          },
+          { status: 200 },
+        );
+
+        const result = await node.execute(closeIssueConfig, mockCtx);
+
+        expect(result).toEqual({
+          action: 'close-issue',
+          number: 7,
+          url: 'https://github.com/o/r/pull/7',
+          state: 'closed',
+        });
+      });
+    });
+
+    describe('config validation', () => {
+      const invalid: [string, Record<string, unknown>, string][] = [
+        ['an empty title', { title: '' }, 'title'],
+        ['a 257-character title', { title: 't'.repeat(257) }, 'title'],
+        ['a missing title', { title: undefined }, 'title'],
+        ['a 65537-character body', { body: 'b'.repeat(65_537) }, 'body'],
+        [
+          '11 assignees',
+          { assignees: Array.from({ length: 11 }, (_, i) => `user${i}`) },
+          'assignees',
+        ],
+        ['an empty assignee string', { assignees: ['octocat', ''] }, 'assignees'],
+        ['an empty label string', { labels: ['bug', ''] }, 'labels'],
+      ];
+
+      it.each(invalid)(
+        'create-issue rejects %s with NODE_CONFIG_INVALID',
+        async (_label, extra, field) => {
+          expect.assertions(5);
+
+          try {
+            await node.execute({ ...createIssueConfig, ...extra } as NodeConfig, mockCtx);
+          } catch (err) {
+            expect(isCogniPipeError(err)).toBe(true);
+            expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+            // The failing field must be the one under test, not some other field.
+            expect((err as CogniPipeError).message).toContain(field);
+            const path = String((err as CogniPipeError).context?.['path']);
+            // The SDK formats array items as `labels[1]`, nested keys as `a.b`.
+            expect(
+              path === field || path.startsWith(`${field}[`) || path.startsWith(`${field}.`),
+            ).toBe(true);
+          }
+
+          expect(global.fetch).not.toHaveBeenCalled();
+        },
+      );
+
+      const invalidClose: [string, Record<string, unknown>, string][] = [
+        ['issueNumber 0', { issueNumber: 0 }, 'issueNumber'],
+        ['issueNumber 1.5', { issueNumber: 1.5 }, 'issueNumber'],
+        ['a negative issueNumber', { issueNumber: -3 }, 'issueNumber'],
+        ['a missing issueNumber', { issueNumber: undefined }, 'issueNumber'],
+        ["reason 'duplicate'", { reason: 'duplicate' }, 'reason'],
+      ];
+
+      it.each(invalidClose)(
+        'close-issue rejects %s with NODE_CONFIG_INVALID',
+        async (_label, extra, field) => {
+          expect.assertions(5);
+
+          try {
+            await node.execute({ ...closeIssueConfig, ...extra } as NodeConfig, mockCtx);
+          } catch (err) {
+            expect(isCogniPipeError(err)).toBe(true);
+            expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+            // The failing field must be the one under test, not some other field.
+            expect((err as CogniPipeError).message).toContain(field);
+            const path = String((err as CogniPipeError).context?.['path']);
+            // The SDK formats array items as `labels[1]`, nested keys as `a.b`.
+            expect(
+              path === field || path.startsWith(`${field}[`) || path.startsWith(`${field}.`),
+            ).toBe(true);
+          }
+
+          expect(global.fetch).not.toHaveBeenCalled();
+        },
+      );
+
+      it('lists all five supported actions when action is unknown', async () => {
+        expect.assertions(7);
+
+        try {
+          await node.execute({ ...listConfig, action: 'delete-repo' } as NodeConfig, mockCtx);
+        } catch (err) {
+          expect(isCogniPipeError(err)).toBe(true);
+          expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+          for (const action of [
+            'list-issues',
+            'get-pr',
+            'create-comment',
+            'create-issue',
+            'close-issue',
+          ]) {
+            expect((err as CogniPipeError).message).toContain(action);
+          }
+        }
+      });
+    });
+
+    describe('HTTP and response errors', () => {
+      const actions: [string, NodeConfig, number][] = [
+        ['create-issue', createIssueConfig, 201],
+        ['close-issue', closeIssueConfig, 200],
+      ];
+
+      it('create-issue fails when GitHub answers 200 instead of 201', async () => {
+        expect.assertions(4);
+        mockFetch(rawCreatedIssue, { status: 200 });
+
+        try {
+          await node.execute(createIssueConfig, mockCtx);
+        } catch (err) {
+          expect(isCogniPipeError(err)).toBe(true);
+          expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+          expect((err as CogniPipeError).message).toContain('HTTP 200 where HTTP 201 was expected');
+        }
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+      });
+
+      it('close-issue fails when GitHub answers 201 instead of 200', async () => {
+        expect.assertions(4);
+        mockFetch(rawClosedByAction, { status: 201 });
+
+        try {
+          await node.execute(closeIssueConfig, mockCtx);
+        } catch (err) {
+          expect(isCogniPipeError(err)).toBe(true);
+          expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+          expect((err as CogniPipeError).message).toContain('HTTP 201 where HTTP 200 was expected');
+        }
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+      });
+
+      it.each(actions)('%s: 404 names the repository', async (_name, config) => {
+        expect.assertions(5);
+        mockFetch({ message: 'Not Found' }, { status: 404 });
+
+        try {
+          await node.execute(config, mockCtx);
+        } catch (err) {
+          expect(isCogniPipeError(err)).toBe(true);
+          expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+          expect((err as CogniPipeError).message).toContain('404');
+          expect((err as CogniPipeError).message).toContain('"o/r"');
+          expect((err as CogniPipeError).message).not.toContain(TEST_TOKEN);
+        }
+      });
+
+      it.each(actions)(
+        '%s: 410 says issues are disabled for the repository',
+        async (_name, config) => {
+          expect.assertions(5);
+          mockFetch({ message: 'Issues are disabled for this repo' }, { status: 410 });
+
+          try {
+            await node.execute(config, mockCtx);
+          } catch (err) {
+            expect(isCogniPipeError(err)).toBe(true);
+            expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+            expect((err as CogniPipeError).message).toContain('410');
+            expect((err as CogniPipeError).message).toContain(
+              'issues are disabled for this repository',
+            );
+            expect((err as CogniPipeError).message).toContain('o/r');
+          }
+        },
+      );
+
+      it.each(actions)("%s: 422 includes GitHub's message", async (_name, config) => {
+        expect.assertions(4);
+        mockFetch({ message: 'Validation Failed' }, { status: 422 });
+
+        try {
+          await node.execute(config, mockCtx);
+        } catch (err) {
+          expect(isCogniPipeError(err)).toBe(true);
+          expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+          expect((err as CogniPipeError).message).toContain('422');
+          expect((err as CogniPipeError).message).toContain('Validation Failed');
+        }
+      });
+
+      it.each(actions)(
+        '%s: 401 names the token variable but not the token',
+        async (_name, config) => {
+          expect.assertions(5);
+          mockFetch({ message: 'Bad credentials' }, { status: 401 });
+
+          try {
+            await node.execute(config, mockCtx);
+          } catch (err) {
+            expect(isCogniPipeError(err)).toBe(true);
+            expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+            expect((err as CogniPipeError).message).toContain('401');
+            expect((err as CogniPipeError).message).toContain('GITHUB_TOKEN');
+            expect((err as CogniPipeError).message).not.toContain(TEST_TOKEN);
+          }
+        },
+      );
+
+      it.each(actions)('%s: 403 rate limit reports the reset time', async (_name, config) => {
+        expect.assertions(4);
+        mockFetch(
+          { message: 'API rate limit exceeded' },
+          {
+            status: 403,
+            headers: {
+              'x-ratelimit-remaining': '0',
+              'x-ratelimit-reset': String(RESET_EPOCH_SECONDS),
+            },
+          },
+        );
+
+        try {
+          await node.execute(config, mockCtx);
+        } catch (err) {
+          expect(isCogniPipeError(err)).toBe(true);
+          expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+          expect((err as CogniPipeError).message).toContain('rate limit');
+          expect((err as CogniPipeError).message).toContain(RESET_ISO);
+        }
+      });
+
+      const { number: _n, ...withoutNumber } = rawCreatedIssue;
+      const { html_url: _h, ...withoutUrl } = rawCreatedIssue;
+      const { title: _t, ...withoutTitle } = rawCreatedIssue;
+      const { state: _s, ...withoutState } = rawCreatedIssue;
+
+      it.each([
+        ['number is missing', withoutNumber],
+        ['number is not a positive integer', { ...rawCreatedIssue, number: 0 }],
+        ['html_url is missing', withoutUrl],
+        ['html_url is not a string', { ...rawCreatedIssue, html_url: 42 }],
+        ['title is missing', withoutTitle],
+        ['title is not a string', { ...rawCreatedIssue, title: 5 }],
+        ['state is missing', withoutState],
+        ['the response is not an object', [rawCreatedIssue]],
+      ])('create-issue fails with an incomplete-response error when %s', async (_label, body) => {
+        expect.assertions(4);
+        mockFetch(body, { status: 201 });
+
+        try {
+          await node.execute(createIssueConfig, mockCtx);
+        } catch (err) {
+          expect(isCogniPipeError(err)).toBe(true);
+          expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+          expect((err as CogniPipeError).message).toContain('incomplete response');
+          expect((err as CogniPipeError).message).not.toContain(TEST_TOKEN);
+        }
+      });
+
+      const { number: _cn, ...closedWithoutNumber } = rawClosedByAction;
+      const { html_url: _ch, ...closedWithoutUrl } = rawClosedByAction;
+      const { state: _cs, ...closedWithoutState } = rawClosedByAction;
+
+      it.each([
+        ['number is missing', closedWithoutNumber],
+        ['number is not a positive integer', { ...rawClosedByAction, number: 1.5 }],
+        ['html_url is missing', closedWithoutUrl],
+        ['state is missing', closedWithoutState],
+        ['state is not a string', { ...rawClosedByAction, state: false }],
+        ['the response is null', null],
+      ])('close-issue fails with an incomplete-response error when %s', async (_label, body) => {
+        expect.assertions(4);
+        mockFetch(body, { status: 200 });
+
+        try {
+          await node.execute(closeIssueConfig, mockCtx);
+        } catch (err) {
+          expect(isCogniPipeError(err)).toBe(true);
+          expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+          expect((err as CogniPipeError).message).toContain('incomplete response');
+          expect((err as CogniPipeError).message).not.toContain(TEST_TOKEN);
+        }
+      });
+
+      it.each(actions)('%s: never leaks the token when a body echoes it', async (_name, config) => {
+        expect.assertions(3);
+        mockFetch(
+          { message: `bad request for ${TEST_TOKEN}` },
+          { status: 422, text: `{"message":"bad request for ${TEST_TOKEN}"}` },
+        );
+
+        try {
+          await node.execute(config, mockCtx);
+        } catch (err) {
+          expect(isCogniPipeError(err)).toBe(true);
+          expect((err as CogniPipeError).message).toContain('[redacted]');
+          expect(serializeError(err as CogniPipeError)).not.toContain(TEST_TOKEN);
+        }
+      });
+    });
+  });
 });
