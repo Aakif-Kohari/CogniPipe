@@ -406,7 +406,7 @@ function buildHttpError(
 
   if (status === 410) {
     return new CogniPipeError(
-      `GitHub returned HTTP 410 for "${repo}": issues are disabled for this repository. Enable issues in the repository settings, or target a repository that has them.`,
+      `GitHub returned HTTP 410 for "${repo}": issues are disabled for this repository, or the issue or pull request was deleted. Enable issues in the repository settings, or check the issue or pull request number. GitHub's message: ${describeErrorBody(bodyText, token)}`,
       { code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED, context: { status, repo } },
     );
   }

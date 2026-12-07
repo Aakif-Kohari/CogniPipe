@@ -1906,7 +1906,7 @@ describe('GitHubNode', () => {
             // The failing field must be the one under test, not some other field.
             expect((err as CogniPipeError).message).toContain(field);
             const path = String((err as CogniPipeError).context?.['path']);
-            // The SDK formats array items as `labels[1]`, nested keys as `a.b`.
+            // The SDK formats a nested key as `a.b` (close-issue has no array fields).
             expect(
               path === field || path.startsWith(`${field}[`) || path.startsWith(`${field}.`),
             ).toBe(true);
@@ -2005,6 +2005,41 @@ describe('GitHubNode', () => {
           }
         },
       );
+
+      it.each(actions)("%s: 410 includes GitHub's own message", async (_name, config) => {
+        expect.assertions(5);
+        mockFetch({ message: 'Issue was deleted upstream' }, { status: 410 });
+
+        try {
+          await node.execute(config, mockCtx);
+        } catch (err) {
+          expect(isCogniPipeError(err)).toBe(true);
+          expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+          expect((err as CogniPipeError).message).toContain(
+            'issues are disabled for this repository',
+          );
+          expect((err as CogniPipeError).message).toContain('was deleted');
+          expect((err as CogniPipeError).message).toContain('Issue was deleted upstream');
+        }
+      });
+
+      it.each(actions)('%s: 410 redacts a token echoed in the body', async (_name, config) => {
+        expect.assertions(5);
+        mockFetch(
+          { message: `Gone for ${TEST_TOKEN}` },
+          { status: 410, text: `{"message":"Gone for ${TEST_TOKEN}"}` },
+        );
+
+        try {
+          await node.execute(config, mockCtx);
+        } catch (err) {
+          expect(isCogniPipeError(err)).toBe(true);
+          expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+          expect((err as CogniPipeError).message).toContain('[redacted]');
+          expect((err as CogniPipeError).message).not.toContain(TEST_TOKEN);
+          expect(serializeError(err as CogniPipeError)).not.toContain(TEST_TOKEN);
+        }
+      });
 
       it.each(actions)("%s: 422 includes GitHub's message", async (_name, config) => {
         expect.assertions(4);
@@ -2113,6 +2148,46 @@ describe('GitHubNode', () => {
           expect((err as CogniPipeError).message).not.toContain(TEST_TOKEN);
         }
       });
+
+      it.each([
+        ['html_url', { ...rawCreatedIssue, html_url: '' }],
+        ['state', { ...rawCreatedIssue, state: '' }],
+      ])(
+        'create-issue fails with an incomplete-response error when %s is empty',
+        async (_f, body) => {
+          expect.assertions(4);
+          mockFetch(body, { status: 201 });
+
+          try {
+            await node.execute(createIssueConfig, mockCtx);
+          } catch (err) {
+            expect(isCogniPipeError(err)).toBe(true);
+            expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+            expect((err as CogniPipeError).message).toContain('incomplete response');
+            expect((err as CogniPipeError).message).not.toContain(TEST_TOKEN);
+          }
+        },
+      );
+
+      it.each([
+        ['html_url', { ...rawClosedByAction, html_url: '' }],
+        ['state', { ...rawClosedByAction, state: '' }],
+      ])(
+        'close-issue fails with an incomplete-response error when %s is empty',
+        async (_f, body) => {
+          expect.assertions(4);
+          mockFetch(body, { status: 200 });
+
+          try {
+            await node.execute(closeIssueConfig, mockCtx);
+          } catch (err) {
+            expect(isCogniPipeError(err)).toBe(true);
+            expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+            expect((err as CogniPipeError).message).toContain('incomplete response');
+            expect((err as CogniPipeError).message).not.toContain(TEST_TOKEN);
+          }
+        },
+      );
 
       it.each(actions)('%s: never leaks the token when a body echoes it', async (_name, config) => {
         expect.assertions(3);
