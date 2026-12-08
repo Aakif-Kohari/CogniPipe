@@ -1,8 +1,8 @@
 /**
  * @module GitHubNode
  *
- * GitHub node for CogniPipe workflows. Lists issues, reads a pull request and
- * posts a comment through the GitHub REST API.
+ * GitHub node for CogniPipe workflows. Lists issues, reads a pull request, posts a
+ * comment, and creates or closes an issue through the GitHub REST API.
  * Uses Node.js 22's built-in fetch — no Octokit dependency.
  */
 
@@ -65,14 +65,40 @@ const CreateCommentSchema = z.object({
   body: z.string().min(1).max(65_536),
 });
 
+/** Config for the `create-issue` action. */
+const CreateIssueSchema = z.object({
+  action: z.literal('create-issue'),
+  ...sharedFields,
+  /** GitHub rejects issue titles longer than 256 characters. */
+  title: z.string().min(1).max(256),
+  /** GitHub rejects issue bodies longer than 65 536 characters. */
+  body: z.string().max(65_536).optional(),
+  labels: z.array(z.string().min(1)).optional(),
+  /** GitHub accepts at most 10 assignees. */
+  assignees: z.array(z.string().min(1)).max(10).optional(),
+});
+
+/** Config for the `close-issue` action. Also closes a pull request when given its number. */
+const CloseIssueSchema = z.object({
+  action: z.literal('close-issue'),
+  ...sharedFields,
+  issueNumber: z.number().int().positive(),
+  reason: z.enum(['completed', 'not_planned']).default('completed'),
+});
+
 /**
  * Config schema: an `action`-keyed discriminated union. `action` is required —
  * there is no default — so a typo fails here instead of silently doing something else.
  */
 const GitHubConfigParser = defineConfig(
-  z.discriminatedUnion('action', [ListIssuesSchema, GetPrSchema, CreateCommentSchema], {
-    error: 'action is required and must be one of "list-issues", "get-pr" or "create-comment"',
-  }),
+  z.discriminatedUnion(
+    'action',
+    [ListIssuesSchema, GetPrSchema, CreateCommentSchema, CreateIssueSchema, CloseIssueSchema],
+    {
+      error:
+        'action is required and must be one of "list-issues", "get-pr", "create-comment", "create-issue" or "close-issue"',
+    },
+  ),
 );
 
 /** Validated `list-issues` config, with defaults applied. */
@@ -84,14 +110,22 @@ type GetPrConfig = z.output<typeof GetPrSchema>;
 /** Validated `create-comment` config. */
 type CreateCommentConfig = z.output<typeof CreateCommentSchema>;
 
+/** Validated `create-issue` config. */
+type CreateIssueConfig = z.output<typeof CreateIssueSchema>;
+
+/** Validated `close-issue` config, with the default `reason` applied. */
+type CloseIssueConfig = z.output<typeof CloseIssueSchema>;
+
 /**
  * Config accepted by {@link GitHubNode}: one shape per `action`. Defaulted fields
- * (`tokenEnv`, `state`, `perPage`, `page`) may be omitted.
+ * (`tokenEnv`, `state`, `perPage`, `page`, `reason`) may be omitted.
  */
 export type GitHubConfig =
   | z.input<typeof ListIssuesSchema>
   | z.input<typeof GetPrSchema>
-  | z.input<typeof CreateCommentSchema>;
+  | z.input<typeof CreateCommentSchema>
+  | z.input<typeof CreateIssueSchema>
+  | z.input<typeof CloseIssueSchema>;
 
 /** One issue, normalized from GitHub's snake_case payload. */
 export interface GitHubIssueSummary {
@@ -186,9 +220,39 @@ export interface GitHubCreateCommentOutput extends NodeOutput {
   createdAt: string;
 }
 
+/** Output of the `create-issue` action. */
+export interface GitHubCreateIssueOutput extends NodeOutput {
+  /** Echoes the action that produced this output. */
+  action: 'create-issue';
+  /** Number of the new issue within the repository. */
+  number: number;
+  /** Browser URL (GitHub's `html_url`) of the new issue. */
+  url: string;
+  /** Title of the new issue, as GitHub stored it. */
+  title: string;
+  /** `'open'` for a freshly created issue. */
+  state: string;
+}
+
+/** Output of the `close-issue` action. */
+export interface GitHubCloseIssueOutput extends NodeOutput {
+  /** Echoes the action that produced this output. */
+  action: 'close-issue';
+  /** Number of the issue (or pull request) that was closed. */
+  number: number;
+  /** Browser URL (GitHub's `html_url`) of the issue or pull request. */
+  url: string;
+  /** `'closed'` after a successful close. */
+  state: string;
+}
+
 /** Everything {@link GitHubNode} can return, discriminated on `action`. */
 export type GitHubNodeOutput =
-  GitHubListIssuesOutput | GitHubGetPrOutput | GitHubCreateCommentOutput;
+  | GitHubListIssuesOutput
+  | GitHubGetPrOutput
+  | GitHubCreateCommentOutput
+  | GitHubCreateIssueOutput
+  | GitHubCloseIssueOutput;
 
 const DEFAULT_BASE_URL = 'https://api.github.com';
 const GITHUB_API_VERSION = '2022-11-28';
@@ -340,6 +404,13 @@ function buildHttpError(
     );
   }
 
+  if (status === 410) {
+    return new CogniPipeError(
+      `GitHub returned HTTP 410 for "${repo}": issues are disabled for this repository, or the issue or pull request was deleted. Enable issues in the repository settings, or check the issue or pull request number. GitHub's message: ${describeErrorBody(bodyText, token)}`,
+      { code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED, context: { status, repo } },
+    );
+  }
+
   if (status === 404) {
     return new CogniPipeError(
       `GitHub returned HTTP 404 for "${repo}". Check the repository name and the issue or pull request number. If "${repo}" is private, a 404 can also mean the token in "${tokenEnv}" cannot access it — grant that token access to the repository.`,
@@ -420,14 +491,14 @@ function buildHttpError(
 interface GitHubRequestOptions {
   /** Fully built request URL, query string included. */
   url: string;
-  method: 'GET' | 'POST';
+  method: 'GET' | 'POST' | 'PATCH';
   /** The token VALUE. Only ever placed in the Authorization header. */
   token: string;
   /** The env var NAME the token came from, for error messages. */
   tokenEnv: string;
   /** `owner/name`, for error messages. */
   repo: string;
-  /** Serialized JSON request body (POST only). */
+  /** Serialized JSON request body (POST and PATCH only). */
   body?: string;
   /** Exact 2xx status a success must have; any other status is an error. */
   expectedStatus?: number;
@@ -447,7 +518,7 @@ async function githubRequest(options: GitHubRequestOptions): Promise<unknown> {
     'X-GitHub-Api-Version': GITHUB_API_VERSION,
     'User-Agent': USER_AGENT,
   };
-  if (method === 'POST') {
+  if (method === 'POST' || method === 'PATCH') {
     headers['Content-Type'] = 'application/json';
   }
 
@@ -667,6 +738,34 @@ function mapComment(raw: unknown): Pick<GitHubCreateCommentOutput, 'id' | 'url' 
   return { id: comment.id, url: comment.html_url, createdAt: comment.created_at };
 }
 
+/** Validates `number`, `html_url` and `state` — the fields shared by both issue write actions. */
+function mapIssueRef(raw: unknown, what: string): { number: number; url: string; state: string } {
+  const issue = asRecord(raw);
+  if (
+    issue === null ||
+    !isPositiveSafeInteger(issue.number) ||
+    typeof issue.html_url !== 'string' ||
+    issue.html_url === '' ||
+    typeof issue.state !== 'string' ||
+    issue.state === ''
+  ) {
+    throw incompleteResponseError(what);
+  }
+  return { number: issue.number, url: issue.html_url, state: issue.state };
+}
+
+/** Validates a `create-issue` response, which additionally must carry a string `title`. */
+function mapCreatedIssue(
+  raw: unknown,
+): Pick<GitHubCreateIssueOutput, 'number' | 'url' | 'title' | 'state'> {
+  const ref = mapIssueRef(raw, 'the created issue');
+  const title = asRecord(raw)?.title;
+  if (typeof title !== 'string') {
+    throw incompleteResponseError('the created issue');
+  }
+  return { ...ref, title };
+}
+
 /**
  * Config schema failures carry the full rejected value in `context.received`. Redact it for
  * `baseUrl` (the only secret-bearing field) so a malformed URL with embedded credentials is
@@ -688,7 +787,7 @@ function parseConfig(config: NodeConfig) {
 
 /**
  * GitHub REST API node.
- * Supports `list-issues`, `get-pr` and `create-comment`. Reads the token from
+ * Supports `list-issues`, `get-pr`, `create-comment`, `create-issue` and `close-issue`. Reads the token from
  * process.env[config.tokenEnv] — never accepts the token directly in config.
  *
  * @example
@@ -761,6 +860,10 @@ export class GitHubNode extends BaseNode {
         return this.getPullRequest(cfg, baseUrl, token);
       case 'create-comment':
         return this.createComment(cfg, baseUrl, token);
+      case 'create-issue':
+        return this.#createIssue(cfg, baseUrl, token);
+      case 'close-issue':
+        return this.#closeIssue(cfg, baseUrl, token);
     }
   }
 
@@ -847,5 +950,73 @@ export class GitHubNode extends BaseNode {
       expectedStatus: 201,
     });
     return { action: 'create-comment', ...mapComment(data) };
+  }
+
+  /**
+   * `POST /repos/{owner}/{repo}/issues`. Only the optional keys that are configured
+   * are sent; nothing is serialized as `undefined`.
+   *
+   * Not idempotent: if GitHub creates the issue but the response is lost or unreadable
+   * (timeout, dropped connection, unreadable body), this step fails even though the
+   * issue exists, and a workflow `retry` would create a duplicate. Do not set `retry`
+   * on a `create-issue` step.
+   *
+   * GitHub silently drops `labels` and `assignees` the token is not permitted to set
+   * (for example when it lacks push access) and still answers 201, so the created
+   * issue may carry fewer of them than were requested.
+   */
+  async #createIssue(
+    cfg: CreateIssueConfig,
+    baseUrl: string,
+    token: string,
+  ): Promise<GitHubCreateIssueOutput> {
+    const payload: { title: string; body?: string; labels?: string[]; assignees?: string[] } = {
+      title: cfg.title,
+    };
+    if (cfg.body !== undefined) {
+      payload.body = cfg.body;
+    }
+    if (cfg.labels !== undefined) {
+      payload.labels = cfg.labels;
+    }
+    if (cfg.assignees !== undefined) {
+      payload.assignees = cfg.assignees;
+    }
+
+    const data = await githubRequest({
+      url: buildApiUrl(baseUrl, `/repos/${cfg.repo}/issues`).toString(),
+      method: 'POST',
+      token,
+      tokenEnv: cfg.tokenEnv,
+      repo: cfg.repo,
+      body: JSON.stringify(payload),
+      expectedStatus: 201,
+    });
+    return { action: 'create-issue', ...mapCreatedIssue(data) };
+  }
+
+  /**
+   * `PATCH /repos/{owner}/{repo}/issues/{issueNumber}` with `state: 'closed'` and a
+   * `state_reason` (`completed` by default, or `not_planned`).
+   *
+   * GitHub's issues endpoint also accepts pull request numbers, so this action closes
+   * a pull request (without merging it) when `issueNumber` belongs to one. The response
+   * is returned as normal; a `pull_request` key in it is not an error.
+   */
+  async #closeIssue(
+    cfg: CloseIssueConfig,
+    baseUrl: string,
+    token: string,
+  ): Promise<GitHubCloseIssueOutput> {
+    const data = await githubRequest({
+      url: buildApiUrl(baseUrl, `/repos/${cfg.repo}/issues/${cfg.issueNumber}`).toString(),
+      method: 'PATCH',
+      token,
+      tokenEnv: cfg.tokenEnv,
+      repo: cfg.repo,
+      body: JSON.stringify({ state: 'closed', state_reason: cfg.reason }),
+      expectedStatus: 200,
+    });
+    return { action: 'close-issue', ...mapIssueRef(data, 'the closed issue') };
   }
 }
