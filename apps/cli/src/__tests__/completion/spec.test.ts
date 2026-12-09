@@ -1,5 +1,7 @@
 import { describe, expect, it } from '@jest/globals';
 import { Command, Option } from 'commander';
+import { renderBashCompletion } from '../../completion/bash.js';
+import { renderZshCompletion } from '../../completion/zsh.js';
 import { buildCommandSpec } from '../../completion/spec.js';
 import { program } from '../../index.js';
 
@@ -36,5 +38,16 @@ describe('buildCommandSpec', () => {
         choices: ['pnpm', 'npm'],
       },
     ]);
+  });
+
+  it('keeps both renderers synchronized with every registered command', () => {
+    const spec = buildCommandSpec(program);
+    const bash = renderBashCompletion(spec);
+    const zsh = renderZshCompletion(spec);
+
+    for (const command of program.commands) {
+      expect(bash).toContain(command.name());
+      expect(zsh).toContain(command.name());
+    }
   });
 });

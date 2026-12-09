@@ -7,12 +7,18 @@ import type { CommandSpec, OptionSpec } from './spec.js';
 
 /** Quotes text as a Zsh single-quoted word. */
 function quoteZsh(value: string): string {
-  return `'${value.replace(/'/g, `'\\\\''`)}'`;
+  return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
-/** Escapes closing brackets in descriptions embedded in _arguments specs. */
+/** Escapes text embedded in Zsh completion descriptions and choice lists. */
 function escapeDescription(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/\]/g, '\\]').replace(/\[/g, '\\[').replace(/:/g, '\\:').replace(/\n/g, ' ');
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/\]/g, '\\]')
+    .replace(/\[/g, '\\[')
+    .replace(/:/g, '\\:')
+    .replace(/\n/g, ' ')
+    .replace(/\s+/g, ' ');
 }
 
 function optionSpecs(options: OptionSpec[]): string[] {
@@ -25,8 +31,9 @@ function optionSpecs(options: OptionSpec[]): string[] {
       ? `{${option.flags.join(',')}}`
       : option.flags[0];
     const description = escapeDescription(option.description);
-    const valuePart = option.choices?.length
-      ? `:(value):(${option.choices.map(quoteZsh).join(' ')})`
+    const choices = option.choices?.map(escapeDescription);
+    const valuePart = choices?.length
+      ? `:(value):(${choices.join(' ')})`
       : option.takesValue
         ? ':value:'
         : '';
@@ -38,7 +45,7 @@ function optionSpecs(options: OptionSpec[]): string[] {
 function commandBlock(command: CommandSpec): string {
   const specs = optionSpecs(command.options);
   if (command.takesFile) {
-    specs.push(quoteZsh('1:workflow file:_files -/ -g "*.(yaml|yml|json)"'));
+    specs.push(quoteZsh('2:workflow file:_files -/ -g "*.(yaml|yml|json)"'));
   }
 
   if (specs.length === 0) {
@@ -54,7 +61,7 @@ function commandBlock(command: CommandSpec): string {
  */
 export function renderZshCompletion(spec: CommandSpec): string {
   const commandDescriptions = spec.commands
-    .map(command => quoteZsh(`${command.name}:${command.description}`))
+    .map(command => quoteZsh(`${command.name}:${escapeDescription(command.description)}`))
     .join(' ');
 
   const rootOptions = optionSpecs(spec.options);
@@ -62,6 +69,8 @@ export function renderZshCompletion(spec: CommandSpec): string {
     quoteZsh('1:command:->command'),
     quoteZsh('*::arg:->args'),
     ...rootOptions,
+    quoteZsh('-h[Display help]'),
+    quoteZsh('--help[Display help]'),
   ];
 
   return `#compdef ${spec.name}

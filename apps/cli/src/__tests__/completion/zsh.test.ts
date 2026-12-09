@@ -1,14 +1,22 @@
 import { describe, expect, it } from '@jest/globals';
 import { spawnSync } from 'node:child_process';
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import { renderZshCompletion } from '../../completion/zsh.js';
 import { buildCommandSpec } from '../../completion/spec.js';
 
 const program = new Command('cognipipe')
   .description('Workflow CLI')
   .option('-v, --version', 'Show version')
-  .addCommand(new Command('run').description('Run a workflow').argument('<workflow-file>').option('--verbose', 'Show details'))
+  .addCommand(
+    new Command('run')
+      .description('Run a workflow')
+      .argument('<workflow-file>')
+      .option('--verbose', 'Show details')
+      .addOption(new Option('--package-manager <manager>', 'Package manager').choices(['pnpm', 'npm'])),
+  )
   .addCommand(new Command('test').description('Validate a workflow').argument('<workflow-file>'));
+
+const zshAvailable = spawnSync('zsh', ['--version'], { encoding: 'utf8' }).status === 0;
 
 describe('renderZshCompletion', () => {
   const script = renderZshCompletion(buildCommandSpec(program));
@@ -19,24 +27,22 @@ describe('renderZshCompletion', () => {
     expect(script).toContain('_describe');
     expect(script).toContain("'run:Run a workflow'");
     expect(script).toContain('compdef _cognipipe cognipipe');
+    expect(script).toContain('pnpm npm');
   });
 
-  it('passes Zsh syntax validation when Zsh is available', () => {
+  it.skipIf(!zshAvailable)('passes Zsh syntax validation', () => {
     const result = spawnSync('zsh', ['-n'], { input: script, encoding: 'utf8' });
-    if (result.error?.code === 'ENOENT') {
-      return;
-    }
     expect(result.status).toBe(0);
   });
 
   it('escapes hostile descriptions inside quoted completion specifications', () => {
     const hostile = new Command('cognipipe').addCommand(
-      new Command('run').description("quotes ' \" $(touch /tmp/cognipipe-pwned) `cmd` : newline\nnext"),
+      new Command('run').description("quotes ' \\" $(touch /tmp/cognipipe-pwned) \`cmd\` : newline\\nnext"),
     );
     const output = renderZshCompletion(buildCommandSpec(hostile));
     const result = spawnSync('zsh', ['-n'], { input: output, encoding: 'utf8' });
 
-    if (result.error?.code !== 'ENOENT') {
+    if (zshAvailable) {
       expect(result.status).toBe(0);
     }
   });

@@ -7,33 +7,35 @@ import type { CommandSpec, OptionSpec } from './spec.js';
 
 /** Quotes arbitrary text as one Bash single-quoted word. */
 function quoteBash(value: string): string {
-  return `'${value.replace(/'/g, `'\\\\''`)}'`;
+  return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 function allFlags(options: OptionSpec[]): string {
-  return options.flatMap(option => option.flags).map(quoteBash).join(' ');
+  return options.flatMap(option => option.flags).join(' ');
 }
 
 function choiceCases(options: OptionSpec[]): string[] {
   return options
     .filter(option => option.takesValue && option.choices?.length)
-    .flatMap(option =>
-      option.flags.map(
+    .flatMap(option => {
+      const choices = option.choices ?? [];
+      return option.flags.map(
         flag =>
-          `      ${quoteBash(flag)})\n        COMPREPLY=( $(compgen -W ${quoteBash(option.choices!.join(' '))} -- "$cur") )\n        return 0\n        ;;`,
-      ),
-    );
+          `      ${quoteBash(flag)})\n        COMPREPLY=( $(compgen -W ${quoteBash(choices.join(' '))} -- "$cur") )\n        return 0\n        ;;`,
+      );
+    });
 }
 
-function commandCases(commands: CommandSpec[]): string[] {
+function commandCases(commands: CommandSpec[], globalFlags: string): string[] {
   return commands.map(command => {
-    const flags = allFlags(command.options);
-    const children = command.commands.map(child => quoteBash(child.name)).join(' ');
+    const flags = [globalFlags, allFlags(command.options)].filter(Boolean).join(' ');
+    const children = command.commands.map(child => child.name).join(' ');
+    const words = [flags, children].filter(Boolean).join(' ');
     const fileCompletion = command.takesFile
-      ? `\n      if [[ $COMP_CWORD -gt 1 ]]; then\n        compopt -o filenames 2>/dev/null || true\n        while IFS= read -r candidate; do\n          if [[ -d "$candidate" || "$candidate" == *.yaml || "$candidate" == *.yml || "$candidate" == *.json ]]; then\n            COMPREPLY+=("$candidate")\n          fi\n        done < <(compgen -f -- "$cur")\n        return 0\n      fi`
+      ? `\n      if [[ "$cur" != -* ]]; then\n        compopt -o filenames 2>/dev/null || true\n        while IFS= read -r candidate; do\n          if [[ -d "$candidate" || "$candidate" == *.yaml || "$candidate" == *.yml || "$candidate" == *.json ]]; then\n            COMPREPLY+=("$candidate")\n          fi\n        done < <(compgen -f -- "$cur")\n        return 0\n      fi`
       : '';
 
-    return `    ${quoteBash(command.name)})\n      local command_words=${quoteBash([flags, children].filter(Boolean).join(' '))}\n      case "$prev" in\n${choiceCases(command.options).join('\n')}\n      esac${fileCompletion}\n      COMPREPLY=( $(compgen -W "$command_words" -- "$cur") )\n      return 0\n      ;;`;
+    return `    ${quoteBash(command.name)})\n      local command_words=${quoteBash(words)}\n      case "$prev" in\n${choiceCases(command.options).join('\n')}\n      esac${fileCompletion}\n      COMPREPLY=( $(compgen -W "$command_words" -- "$cur") )\n      return 0\n      ;;`;
   });
 }
 
@@ -42,8 +44,8 @@ function commandCases(commands: CommandSpec[]): string[] {
  * and compgen, so the bash-completion package is not required.
  */
 export function renderBashCompletion(spec: CommandSpec): string {
-  const rootFlags = allFlags(spec.options);
-  const subcommands = spec.commands.map(command => quoteBash(command.name)).join(' ');
+  const rootFlags = [allFlags(spec.options), '-h --help'].filter(Boolean).join(' ');
+  const subcommands = spec.commands.map(command => command.name).join(' ');
 
   return `# Bash completion for ${spec.name}
 _cognipipe() {
@@ -60,13 +62,13 @@ _cognipipe() {
 
   subcommand="${'$'}{COMP_WORDS[1]}"
   case "$subcommand" in
-${commandCases(spec.commands).join('\n')}
+${commandCases(spec.commands, rootFlags).join('\n')}
     *)
       COMPREPLY=()
       ;;
   esac
 }
 
-complete -F _cognipipe cognipipe
+complete -F _cognipipe ${spec.name}
 `;
 }
