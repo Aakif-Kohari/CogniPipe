@@ -110,6 +110,16 @@ config:
   timeout: 10000
 ```
 
+### captureSetCookie (optional)
+
+**Type:** boolean
+
+**Default:** false
+
+When enabled, adds every response Set-Cookie value to the output as an ordered setCookie: string[] array. When disabled (the default), the setCookie output key is absent and existing output remains unchanged.
+
+Cookie values can contain session identifiers and other credentials. Enable this option only when the workflow needs them, and treat the resulting values as secrets because workflow outputs may be stored in context or printed by verbose CLI output.
+
 ## Output
 
 The node returns an object with the following shape:
@@ -127,6 +137,9 @@ interface HttpNodeOutput {
 
   /** Response headers as Record<string, string> */
   headers: Record<string, string>;
+
+  /** Every Set-Cookie value in order; present only when captureSetCookie is true. */
+  setCookie?: string[];
 
   /**
    * Response body.
@@ -163,6 +176,10 @@ steps:
 - Network failures, timeouts, and other execution errors throw `CogniPipeError` with code `STEP_EXECUTION_FAILED`.
 
 All execution errors include the target URL and method in the error context for debugging.
+
+### Set-Cookie response headers
+
+The existing headers['set-cookie'] value is not reliable when a response contains multiple cookies: the standard header iteration used to build headers may combine or collapse them. Keep headers unchanged for compatibility and set captureSetCookie: true to receive every cookie separately in setCookie. Cookie values are credentials; avoid exposing them in logs or downstream outputs.
 
 ## Notes
 

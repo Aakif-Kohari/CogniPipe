@@ -574,4 +574,101 @@ describe('HttpNode', () => {
       clearTimeoutSpy.mockRestore();
     });
   });
+  describe('Set-Cookie response capture', () => {
+    function mockResponseWithHeaders(responseHeaders: Headers): void {
+      const response = mockResponse();
+      Object.defineProperty(response, 'headers', { value: responseHeaders });
+      mockFetch.mockResolvedValueOnce(response);
+    }
+
+    it('returns every Set-Cookie value in order when captureSetCookie is enabled', async () => {
+      const responseHeaders = new Headers([
+        ['content-type', 'application/json'],
+        ['set-cookie', 'a=1; Path=/'],
+        ['set-cookie', 'b=2; HttpOnly'],
+      ]);
+      const expectedHeaders = Object.fromEntries(responseHeaders.entries());
+      mockResponseWithHeaders(responseHeaders);
+
+      const output = await new HttpNode().execute(
+        { url: 'https://api.example.com/data', captureSetCookie: true },
+        mockContext,
+      );
+
+      expect(output.setCookie).toEqual(['a=1; Path=/', 'b=2; HttpOnly']);
+      expect(output.headers).toEqual(expectedHeaders);
+    });
+
+    it('returns an empty array when capture is enabled and no cookies are present', async () => {
+      mockResponseWithHeaders(new Headers({ 'content-type': 'application/json' }));
+
+      const output = await new HttpNode().execute(
+        { url: 'https://api.example.com/data', captureSetCookie: true },
+        mockContext,
+      );
+
+      expect(output.setCookie).toEqual([]);
+    });
+
+    it('omits setCookie when the option is not provided', async () => {
+      mockResponseWithHeaders(new Headers([
+        ['content-type', 'application/json'],
+        ['set-cookie', 'session=secret'],
+      ]));
+
+      const output = await new HttpNode().execute(
+        { url: 'https://api.example.com/data' },
+        mockContext,
+      );
+
+      expect('setCookie' in output).toBe(false);
+    });
+
+    it('omits setCookie when captureSetCookie is explicitly false', async () => {
+      mockResponseWithHeaders(new Headers([
+        ['content-type', 'application/json'],
+        ['set-cookie', 'session=secret'],
+      ]));
+
+      const output = await new HttpNode().execute(
+        { url: 'https://api.example.com/data', captureSetCookie: false },
+        mockContext,
+      );
+
+      expect('setCookie' in output).toBe(false);
+    });
+
+    it('preserves commas in Expires attributes without splitting cookie values', async () => {
+      const expiresCookie = 'session=abc; Expires=Wed, 21 Oct 2026 07:28:00 GMT';
+      mockResponseWithHeaders(new Headers([
+        ['content-type', 'application/json'],
+        ['set-cookie', expiresCookie],
+        ['set-cookie', 'theme=dark'],
+      ]));
+
+      const output = await new HttpNode().execute(
+        { url: 'https://api.example.com/data', captureSetCookie: true },
+        mockContext,
+      );
+
+      expect(output.setCookie).toEqual([expiresCookie, 'theme=dark']);
+    });
+
+    it('rejects a non-boolean captureSetCookie value with NODE_CONFIG_INVALID', async () => {
+      expect.assertions(2);
+      let caught: unknown;
+
+      try {
+        await new HttpNode().execute(
+          { url: 'https://api.example.com/data', captureSetCookie: 'yes' },
+          mockContext,
+        );
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(isCogniPipeError(caught)).toBe(true);
+      expect(caught).toMatchObject({ code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID });
+    });
+  });
 });
