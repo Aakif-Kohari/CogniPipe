@@ -101,7 +101,7 @@ ${spec.commands.map(commandBlock).filter(Boolean).join('\n')}
 }
 
 # Also supports: source <(cognipipe completion zsh)
-if [[ ${funcstack[1]-} == _cognipipe && ${funcstack[2]-} != _cognipipe ]]; then
+if [[ ${'$'}{funcstack[1]-} == _cognipipe && ${'$'}{funcstack[2]-} != _cognipipe ]]; then
   # Autoload evaluates this file as the first invocation of the completion.
   # Re-enter the newly defined function once so that invocation returns matches.
   _cognipipe "$@"
