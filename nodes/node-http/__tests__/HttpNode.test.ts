@@ -611,10 +611,12 @@ describe('HttpNode', () => {
     });
 
     it('omits setCookie when the option is not provided', async () => {
-      mockResponseWithHeaders(new Headers([
-        ['content-type', 'application/json'],
-        ['set-cookie', 'session=secret'],
-      ]));
+      mockResponseWithHeaders(
+        new Headers([
+          ['content-type', 'application/json'],
+          ['set-cookie', 'session=secret'],
+        ]),
+      );
 
       const output = await new HttpNode().execute(
         { url: 'https://api.example.com/data' },
@@ -625,10 +627,12 @@ describe('HttpNode', () => {
     });
 
     it('omits setCookie when captureSetCookie is explicitly false', async () => {
-      mockResponseWithHeaders(new Headers([
-        ['content-type', 'application/json'],
-        ['set-cookie', 'session=secret'],
-      ]));
+      mockResponseWithHeaders(
+        new Headers([
+          ['content-type', 'application/json'],
+          ['set-cookie', 'session=secret'],
+        ]),
+      );
 
       const output = await new HttpNode().execute(
         { url: 'https://api.example.com/data', captureSetCookie: false },
@@ -640,11 +644,13 @@ describe('HttpNode', () => {
 
     it('preserves commas in Expires attributes without splitting cookie values', async () => {
       const expiresCookie = 'session=abc; Expires=Wed, 21 Oct 2026 07:28:00 GMT';
-      mockResponseWithHeaders(new Headers([
-        ['content-type', 'application/json'],
-        ['set-cookie', expiresCookie],
-        ['set-cookie', 'theme=dark'],
-      ]));
+      mockResponseWithHeaders(
+        new Headers([
+          ['content-type', 'application/json'],
+          ['set-cookie', expiresCookie],
+          ['set-cookie', 'theme=dark'],
+        ]),
+      );
 
       const output = await new HttpNode().execute(
         { url: 'https://api.example.com/data', captureSetCookie: true },
