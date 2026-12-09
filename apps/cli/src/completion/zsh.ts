@@ -7,16 +7,16 @@ import type { CommandSpec, OptionSpec } from './spec.js';
 
 /** Quotes text as a Zsh single-quoted word. */
 function quoteZsh(value: string): string {
-  return `'${value.replace(/'/g, "'\\\\''")}'`;
+  return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 /** Escapes text embedded in Zsh completion descriptions and choice lists. */
 function escapeDescription(value: string): string {
   return value
-    .replace(/\\\\/g, '\\\\\\')
-    .replace(/\]/g, '\\\\]')
-    .replace(/\[/g, '\\\\[')
-    .replace(/:/g, '\\\\:')
+    .replace(/\\/g, '\\\\')
+    .replace(/\]/g, '\\]')
+    .replace(/\[/g, '\\[')
+    .replace(/:/g, '\\:')
     .replace(/\n/g, ' ')
     .replace(/\s+/g, ' ');
 }
@@ -51,7 +51,7 @@ function commandBlock(command: CommandSpec): string {
     return '';
   }
 
-  return `        ${quoteZsh(command.name)})\\n          _arguments \\\\\n            ${specs.join(' \\\\\n            ')}\\n          ;;`;
+  return `        ${quoteZsh(command.name)})\n          _arguments \\\n            ${specs.join(' \\\n            ')}\n          ;;`;
 }
 
 /**
@@ -84,7 +84,7 @@ _cognipipe() {
   local context state state_descr line
   typeset -A opt_args
 
-  _arguments -C \\\\\n    ${rootArgs.join(' \\\\\n    ')}
+  _arguments -C \\\n    ${rootArgs.join(' \\\n    ')}
 
   case $state in
     command)
@@ -94,19 +94,20 @@ _cognipipe() {
       ;;
     args)
       case $words[2] in
-${spec.commands.map(commandBlock).filter(Boolean).join('\\n')}
+${spec.commands.map(commandBlock).filter(Boolean).join('\n')}
       esac
       ;;
   esac
 }
 
 # Also supports: source <(cognipipe completion zsh)
-if (( $+functions[compdef] )); then
-  compdef _cognipipe ${spec.name}
-else
-  # When autoloaded from a completion directory, initialize this invocation
-  # with the newly defined function rather than returning an empty completion.
+if [[ ${funcstack[1]-} == _cognipipe && ${funcstack[2]-} != _cognipipe ]]; then
+  # Autoload evaluates this file as the first invocation of the completion.
+  # Re-enter the newly defined function once so that invocation returns matches.
   _cognipipe "$@"
+elif (( $+functions[compdef] )); then
+  # Sourcing via process substitution should only register the function.
+  compdef _cognipipe ${spec.name}
 fi
 `;
 }
