@@ -22,7 +22,44 @@ cognipipe run workflow.yaml --verbose   # also print each step's result
 
 Both commands exit `0` on success and `1` on any error.
 
-### Example workflow
+## Shell completion
+
+CogniPipe can generate completion scripts from the commands and options registered by the installed CLI. This keeps completions in sync as new commands are added.
+
+### Bash
+
+Generate a script and install it for your user:
+
+```bash
+mkdir -p ~/.local/share/bash-completion/completions
+cognipipe completion bash > ~/.local/share/bash-completion/completions/cognipipe
+```
+
+Or add this line to `~/.bashrc` to load completions directly:
+
+```bash
+source <(cognipipe completion bash)
+```
+
+The generated Bash script uses Bash's built-in completion support; the `bash-completion` package is not required.
+
+### Zsh
+
+After `compinit` is enabled, generate the completion function in the first directory on your `$fpath`:
+
+```zsh
+cognipipe completion zsh > "${fpath[1]}/_cognipipe"
+```
+
+Or add this line to `~/.zshrc` after `compinit`:
+
+```zsh
+source <(cognipipe completion zsh)
+```
+
+Restart your shell (or source the updated configuration) to activate completion. Both shells complete subcommands, available options, declared option choices, and workflow file arguments. File completion prefers YAML and JSON workflows while still allowing directory navigation.
+
+## Example workflow
 
 ```yaml
 # workflow.yaml
