@@ -7,16 +7,16 @@ import type { CommandSpec, OptionSpec } from './spec.js';
 
 /** Quotes text as a Zsh single-quoted word. */
 function quoteZsh(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`;
+  return `'${value.replace(/'/g, "'\\\\''")}'`;
 }
 
 /** Escapes text embedded in Zsh completion descriptions and choice lists. */
 function escapeDescription(value: string): string {
   return value
-    .replace(/\\/g, '\\\\')
-    .replace(/\]/g, '\\]')
-    .replace(/\[/g, '\\[')
-    .replace(/:/g, '\\:')
+    .replace(/\\\\/g, '\\\\\\')
+    .replace(/\]/g, '\\\\]')
+    .replace(/\[/g, '\\\\[')
+    .replace(/:/g, '\\\\:')
     .replace(/\n/g, ' ')
     .replace(/\s+/g, ' ');
 }
@@ -27,9 +27,6 @@ function optionSpecs(options: OptionSpec[]): string[] {
       return [];
     }
 
-    const flag = option.flags.length > 1
-      ? `{${option.flags.join(',')}}`
-      : option.flags[0];
     const description = escapeDescription(option.description);
     const choices = option.choices?.map(escapeDescription);
     const valuePart = choices?.length
@@ -38,7 +35,9 @@ function optionSpecs(options: OptionSpec[]): string[] {
         ? ':value:'
         : '';
 
-    return [quoteZsh(`${flag}[${description}]${valuePart}`)];
+    return option.flags.map(flag =>
+      quoteZsh(`${flag}[${description}]${valuePart}`),
+    );
   });
 }
 
@@ -52,7 +51,7 @@ function commandBlock(command: CommandSpec): string {
     return '';
   }
 
-  return `        ${quoteZsh(command.name)})\n          _arguments \\\n            ${specs.join(' \\\n            ')}\n          ;;`;
+  return `        ${quoteZsh(command.name)})\\n          _arguments \\\\\n            ${specs.join(' \\\\\n            ')}\\n          ;;`;
 }
 
 /**
@@ -67,7 +66,7 @@ export function renderZshCompletion(spec: CommandSpec): string {
   const rootOptions = optionSpecs(spec.options);
   const rootArgs = [
     quoteZsh('1:command:->command'),
-    quoteZsh('*::arg:->args'),
+    quoteZsh('*:arg:->args'),
     ...rootOptions,
     quoteZsh('-h[Display help]'),
     quoteZsh('--help[Display help]'),
@@ -85,7 +84,7 @@ _cognipipe() {
   local context state state_descr line
   typeset -A opt_args
 
-  _arguments -C \\\n    ${rootArgs.join(' \\\n    ')}
+  _arguments -C \\\\\n    ${rootArgs.join(' \\\\\n    ')}
 
   case $state in
     command)
@@ -95,7 +94,7 @@ _cognipipe() {
       ;;
     args)
       case $words[2] in
-${spec.commands.map(commandBlock).filter(Boolean).join('\n')}
+${spec.commands.map(commandBlock).filter(Boolean).join('\\n')}
       esac
       ;;
   esac
@@ -104,6 +103,10 @@ ${spec.commands.map(commandBlock).filter(Boolean).join('\n')}
 # Also supports: source <(cognipipe completion zsh)
 if (( $+functions[compdef] )); then
   compdef _cognipipe ${spec.name}
+else
+  # When autoloaded from a completion directory, initialize this invocation
+  # with the newly defined function rather than returning an empty completion.
+  _cognipipe "$@"
 fi
 `;
 }

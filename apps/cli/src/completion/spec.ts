@@ -4,7 +4,7 @@
  * Converts Commander commands into a serializable description used by the
  * Bash and Zsh completion-script renderers.
  */
-import type { Argument, Command, Option } from 'commander';
+import { Option, type Argument, type Command } from 'commander';
 
 /** A Commander option in a shell-independent form. */
 export interface OptionSpec {
@@ -23,11 +23,13 @@ export interface CommandSpec {
   takesFile: boolean;
 }
 
-type HiddenCommanderItem = { _hidden?: boolean };
+type HiddenCommand = Command & { _hidden?: boolean };
 
 /** Returns whether a Commander command or option is hidden from help. */
 function isHidden(item: Command | Option): boolean {
-  return Boolean((item as HiddenCommanderItem)._hidden);
+  return item instanceof Option
+    ? item.hidden
+    : Boolean((item as HiddenCommand)._hidden);
 }
 
 /** Extracts option flags without relying on Commander’s display formatting. */
@@ -36,7 +38,7 @@ function optionFlags(option: Option): string[] {
 }
 
 /** Determines whether a positional argument represents a file or path. */
-function hasFileArgument(args: Argument[]): boolean {
+function hasFileArgument(args: readonly Argument[]): boolean {
   return args.some(argument => /(?:file|path|workflow)/i.test(argument.name()));
 }
 

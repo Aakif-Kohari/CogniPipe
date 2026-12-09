@@ -28,30 +28,37 @@ CogniPipe can generate completion scripts from the commands and options register
 
 ### Bash
 
-Generate a script and install it for your user:
+The saved-file method below requires the `bash-completion` package and its loader to be active:
 
 ```bash
 mkdir -p ~/.local/share/bash-completion/completions
 cognipipe completion bash > ~/.local/share/bash-completion/completions/cognipipe
 ```
 
-Or add this line to `~/.bashrc` to load completions directly:
+Without `bash-completion`, use the direct-loading method in your `~/.bashrc`:
 
 ```bash
 source <(cognipipe completion bash)
 ```
 
-The generated Bash script uses Bash's built-in completion support; the `bash-completion` package is not required.
+The generated Bash script uses Bash's built-in completion support; the direct-loading method does not require the `bash-completion` package.
 
 ### Zsh
 
-After `compinit` is enabled, generate the completion function in the first directory on your `$fpath`:
+Create a user-owned completion directory, add it to `$fpath` before `compinit`, and generate the completion function there. Add these lines to `~/.zshrc` before the line that runs `compinit`:
 
 ```zsh
-cognipipe completion zsh > "${fpath[1]}/_cognipipe"
+mkdir -p ~/.zfunc
+fpath=(~/.zfunc $fpath)
 ```
 
-Or add this line to `~/.zshrc` after `compinit`:
+Then, after `compinit` has run, generate the completion function:
+
+```zsh
+cognipipe completion zsh > ~/.zfunc/_cognipipe
+```
+
+Or add this line to `~/.zshrc` after `compinit` to load completions directly:
 
 ```zsh
 source <(cognipipe completion zsh)

@@ -24,7 +24,7 @@ describe('buildCommandSpec', () => {
     child.addOption(new Option('--package-manager <manager>').choices(['pnpm', 'npm']));
     child.addOption(new Option('--secret').hideHelp());
     root.addCommand(child);
-    root.addCommand(new Command('hidden').hideHelp());
+    root.addCommand(new Command('hidden'), { hidden: true });
 
     const spec = buildCommandSpec(root);
 
@@ -49,5 +49,17 @@ describe('buildCommandSpec', () => {
       expect(bash).toContain(command.name());
       expect(zsh).toContain(command.name());
     }
+  });
+
+  it('emits independent Zsh specs for short and long flags and keeps dispatch coordinates aligned', () => {
+    const root = new Command('example').option('-v, --version', 'Show version');
+    root.addCommand(new Command('run').argument('<workflow-file>'));
+
+    const zsh = renderZshCompletion(buildCommandSpec(root));
+
+    expect(zsh).toContain("'-v[Show version]'");
+    expect(zsh).toContain("'--version[Show version]'");
+    expect(zsh).toContain("'*:arg:->args'");
+    expect(zsh).toContain("'2:workflow file:_cognipipe_workflow_files'");
   });
 });
