@@ -36,8 +36,9 @@ describe('renderZshCompletion', () => {
   });
 
   it('escapes hostile descriptions inside quoted completion specifications', () => {
+    const hostileDescription = ["quotes", "'", '"', '$(touch /tmp/cognipipe-pwned)', '`cmd`', ': newline\nnext'].join(' ');
     const hostile = new Command('cognipipe').addCommand(
-      new Command('run').description("quotes ' \\" $(touch /tmp/cognipipe-pwned) \`cmd\` : newline\\nnext"),
+      new Command('run').description(hostileDescription),
     );
     const output = renderZshCompletion(buildCommandSpec(hostile));
     const result = spawnSync('zsh', ['-n'], { input: output, encoding: 'utf8' });

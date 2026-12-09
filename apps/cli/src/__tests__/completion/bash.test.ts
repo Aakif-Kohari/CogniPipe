@@ -46,8 +46,9 @@ describe('renderBashCompletion', () => {
   });
 
   it('does not allow shell metacharacters in descriptions to escape generated literals', () => {
+    const hostileDescription = ["quotes", "'", '"', '$(touch /tmp/cognipipe-pwned)', '`cmd`', ': newline\nnext'].join(' ');
     const hostile = new Command('cognipipe').addCommand(
-      new Command('run').description("quotes ' \\" $(touch /tmp/cognipipe-pwned) \`cmd\` : newline\\nnext"),
+      new Command('run').description(hostileDescription),
     );
     const output = renderBashCompletion(buildCommandSpec(hostile));
     const syntax = spawnSync('bash', ['-n'], { input: output, encoding: 'utf8' });
