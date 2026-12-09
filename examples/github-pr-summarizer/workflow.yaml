@@ -1,4 +1,3 @@
-# examples/github-pr-summarizer/workflow.yaml
 
 name: github-pr-summarizer
 version: '1.0.0'
