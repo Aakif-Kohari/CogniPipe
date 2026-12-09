@@ -19,10 +19,11 @@
         "types": "./dist/cjs/index.d.ts",
         "default": "./dist/cjs/index.js"
       }
-    }
+    },
+    "./workflow.schema.json": "./schema/workflow.schema.json"
   },
   "scripts": {
-    "build": "tsc && tsc -p tsconfig.cjs.json && node scripts/postbuild-cjs.js",
+    "build": "tsc && tsc -p tsconfig.cjs.json && node scripts/postbuild-cjs.js && node scripts/generate-workflow-schema.js",
     "test": "jest --coverage",
     "type-check": "tsc --noEmit",
     "lint": "eslint src/",
@@ -60,6 +61,7 @@
     "provenance": true
   },
   "files": [
-    "dist"
+    "dist",
+    "schema"
   ]
 }

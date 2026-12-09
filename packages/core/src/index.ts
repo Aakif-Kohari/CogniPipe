@@ -14,6 +14,7 @@
  * import { WorkflowExecutor } from '@cognipipe/core';
  * import { detectCycles } from '@cognipipe/core';
  * import { WorkflowScheduler, parseCron, nextCronRun } from '@cognipipe/core';
+ * import { getWorkflowJsonSchema } from '@cognipipe/core';
  * ```
  *
  * Modules re-exported here:
@@ -21,6 +22,7 @@
  * - `errors/errorCodes`      — {@link COGNIPIPE_ERROR_CODES}, {@link CogniPipeErrorCode}
  * - `engine/WorkflowValidator` — {@link WorkflowValidator}
  * - `engine/schemas`         — {@link WorkflowConfigSchema}, {@link StepConfigSchema}, {@link RetryConfigSchema}
+ * - `engine/workflowJsonSchema` — {@link getWorkflowJsonSchema}
  * - `engine/WorkflowParser`  — {@link WorkflowParser}, {@link SUPPORTED_EXTENSIONS}, {@link SupportedExtension}
  * - `engine/ExecutionContext` — {@link ExecutionContext}
  * - `engine/interpolation`    — {@link resolveTemplate}, {@link resolveDotPath}
@@ -36,6 +38,7 @@ export { COGNIPIPE_ERROR_CODES } from './errors/errorCodes.js';
 export type { CogniPipeErrorCode } from './errors/errorCodes.js';
 export { WorkflowValidator } from './engine/WorkflowValidator.js';
 export { WorkflowConfigSchema, StepConfigSchema, RetryConfigSchema } from './engine/schemas.js';
+export { getWorkflowJsonSchema } from './engine/workflowJsonSchema.js';
 export { ExecutionContext } from './engine/ExecutionContext.js';
 export { resolveTemplate, resolveDotPath } from './engine/interpolation.js';
 export { WorkflowParser, SUPPORTED_EXTENSIONS } from './engine/WorkflowParser.js';
