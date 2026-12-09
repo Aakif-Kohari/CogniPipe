@@ -28,22 +28,26 @@ describe('renderBashCompletion', () => {
     expect(script).toContain('--verbose');
   });
 
-  it.skipIf(!bashAvailable)('passes Bash syntax validation and completes commands, options, and choices', () => {
-    const syntax = spawnSync('bash', ['-n'], { input: script, encoding: 'utf8' });
-    expect(syntax.status).toBe(0);
+  if (bashAvailable) {
+    it('passes Bash syntax validation and completes commands, options, and choices', () => {
+      const syntax = spawnSync('bash', ['-n'], { input: script, encoding: 'utf8' });
+      expect(syntax.status).toBe(0);
 
-    const behavior = spawnSync(
-      'bash',
-      ['-c', 'source /dev/stdin; COMP_WORDS=(cognipipe ""); COMP_CWORD=1; _cognipipe; printf "%s\\n" "${COMPREPLY[@]}"; COMP_WORDS=(cognipipe run --); COMP_CWORD=2; _cognipipe; printf "%s\\n" "${COMPREPLY[@]}"; COMP_WORDS=(cognipipe run --package-manager ""); COMP_CWORD=3; _cognipipe; printf "%s\\n" "${COMPREPLY[@]}"'],
-      { input: script, encoding: 'utf8' },
-    );
-    expect(behavior.status).toBe(0);
-    expect(behavior.stdout).toContain('run');
-    expect(behavior.stdout).toContain('test');
-    expect(behavior.stdout).toContain('--verbose');
-    expect(behavior.stdout).toContain('pnpm');
-    expect(behavior.stdout).toContain('npm');
-  });
+      const behavior = spawnSync(
+        'bash',
+        ['-c', 'source /dev/stdin; COMP_WORDS=(cognipipe ""); COMP_CWORD=1; _cognipipe; printf "%s\\n" "${COMPREPLY[@]}"; COMP_WORDS=(cognipipe run --); COMP_CWORD=2; _cognipipe; printf "%s\\n" "${COMPREPLY[@]}"; COMP_WORDS=(cognipipe run --package-manager ""); COMP_CWORD=3; _cognipipe; printf "%s\\n" "${COMPREPLY[@]}"'],
+        { input: script, encoding: 'utf8' },
+      );
+      expect(behavior.status).toBe(0);
+      expect(behavior.stdout).toContain('run');
+      expect(behavior.stdout).toContain('test');
+      expect(behavior.stdout).toContain('--verbose');
+      expect(behavior.stdout).toContain('pnpm');
+      expect(behavior.stdout).toContain('npm');
+    });
+  } else {
+    it.skip('validates Bash syntax and behavior when Bash is unavailable', () => undefined);
+  }
 
   it('does not allow shell metacharacters in descriptions to escape generated literals', () => {
     const hostileDescription = ["quotes", "'", '"', '$(touch /tmp/cognipipe-pwned)', '`cmd`', ': newline\nnext'].join(' ');

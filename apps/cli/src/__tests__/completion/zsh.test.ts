@@ -30,10 +30,14 @@ describe('renderZshCompletion', () => {
     expect(script).toContain('pnpm npm');
   });
 
-  it.skipIf(!zshAvailable)('passes Zsh syntax validation', () => {
-    const result = spawnSync('zsh', ['-n'], { input: script, encoding: 'utf8' });
-    expect(result.status).toBe(0);
-  });
+  if (zshAvailable) {
+    it('passes Zsh syntax validation', () => {
+      const result = spawnSync('zsh', ['-n'], { input: script, encoding: 'utf8' });
+      expect(result.status).toBe(0);
+    });
+  } else {
+    it.skip('validates Zsh syntax when Zsh is unavailable', () => undefined);
+  }
 
   it('escapes hostile descriptions inside quoted completion specifications', () => {
     const hostileDescription = ["quotes", "'", '"', '$(touch /tmp/cognipipe-pwned)', '`cmd`', ': newline\nnext'].join(' ');
