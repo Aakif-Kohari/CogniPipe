@@ -37,6 +37,9 @@
           },
           "config": {
             "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
             "additionalProperties": {},
             "default": {},
             "description": "Node-specific configuration passed to the node. Omit this field when the node uses its defaults."
@@ -64,38 +67,23 @@
               "delayMs": {
                 "type": "integer",
                 "minimum": 0,
+                "maximum": 9007199254740991,
                 "description": "Delay in milliseconds before each retry. Must be zero or greater."
               },
               "backoff": {
                 "type": "string",
-                "enum": [
-                  "linear",
-                  "exponential"
-                ],
+                "enum": ["linear", "exponential"],
                 "description": "Retry delay strategy: linear increases the delay by a fixed amount; exponential doubles it. Defaults to a constant delay when omitted."
               }
             },
-            "required": [
-              "attempts",
-              "delayMs"
-            ],
-            "additionalProperties": false,
+            "required": ["attempts", "delayMs"],
             "description": "Optional retry policy applied when this step fails."
           }
         },
-        "required": [
-          "name",
-          "uses"
-        ],
-        "additionalProperties": false
+        "required": ["name", "uses"]
       },
       "description": "Ordered list of workflow steps. Steps may declare dependsOn to enable dependency-aware execution."
     }
   },
-  "required": [
-    "name",
-    "version",
-    "steps"
-  ],
-  "additionalProperties": false
+  "required": ["name", "version", "steps"]
 }
