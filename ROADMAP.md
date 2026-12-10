@@ -17,19 +17,22 @@
 ## 🔄 Phase 1 — Node Ecosystem
 
 - [x] `@cognipipe/node-anthropic` _(implemented, not yet published)_
-- [ ] `@cognipipe/node-slack`
-- [ ] `@cognipipe/node-github`
-- [ ] `@cognipipe/node-transform`
+- [x] `@cognipipe/node-slack` — postMessage + postToThread _(implemented, not yet published)_
+- [x] `@cognipipe/node-github` — list-issues / get-pr / create-comment _(implemented, not yet published)_
+- [x] `@cognipipe/node-transform` — pick / parseCsv / template _(implemented, not yet published)_
 - [x] Parallel node execution (DAG)
 - [x] Retry logic with exponential backoff _(Shipped in `@cognipipe/core`)_
 - [x] Context variable interpolation _(Shipped in `@cognipipe/core`)_
+- [ ] First publish + npm Trusted Publisher setup for the five private node packages
+- [ ] Wire `RetryManager` into every AI / integration node's HTTP 429 handling
+- [ ] Opt-in credential-destination allow-listing (`tokenEnv` names / `baseUrl` hosts)
 
 ## 🔮 Phase 2 — Developer Experience
 
 - [ ] `cognipipe init` interactive scaffolder
 - [ ] `cognipipe install` node package manager
 - [ ] Docusaurus documentation site
-- [ ] `@cognipipe/testing` — test utilities for node authors
+- [x] `@cognipipe/testing` — MockContext + NodeTestRunner _(implemented, intentionally unpublished)_
 - [ ] VS Code extension (syntax highlighting for workflow.yaml)
 
 ## 🌍 Phase 3 — Community & Scale
@@ -37,7 +40,7 @@
 - [ ] Public node registry
 - [ ] Workflow templates marketplace
 - [ ] `@cognipipe/node-webhook` — inbound webhook trigger
-- [ ] Scheduled workflow execution
+- [x] Scheduled workflow execution — `WorkflowScheduler` + cron engine _(Shipped in `@cognipipe/core`)_
 - [ ] Web dashboard (optional, React-based)
 
 ---

@@ -51,7 +51,7 @@ steps:
     dependsOn: ['fetch-issues']
     config:
       model: gpt-4o
-      prompt: 'Summarize these issues into a daily digest: {{ steps.fetch-issues.output.issues }}'
+      prompt: 'Summarize these issues into a daily digest: {{ steps.fetch-issues.output.text }}'
 
   - name: post-to-slack
     uses: '@cognipipe/node-slack'
@@ -149,11 +149,11 @@ This confirms packages were published by the authenticated CI/CD pipeline and ha
 | HTTP Request | `@cognipipe/node-http`      | ✅ Published                       | Generic HTTP calls — GET, POST, PUT, DELETE        |
 | OpenAI       | `@cognipipe/node-openai`    | 🔒 Implemented (not yet published) | ChatCompletion, Embeddings (gpt-4o, gpt-3.5-turbo) |
 | Anthropic    | `@cognipipe/node-anthropic` | 🔒 Implemented (not yet published) | Claude API (claude-sonnet-5, claude-haiku-4-5)     |
-| Slack        | `@cognipipe/node-slack`     | 🚧 Stub                            | Send messages, post to channels                    |
-| GitHub       | `@cognipipe/node-github`    | 🚧 Stub                            | Issues, PRs, repos, webhooks                       |
-| Transform    | `@cognipipe/node-transform` | 🚧 Stub                            | JSON, CSV, text operations                         |
+| Slack        | `@cognipipe/node-slack`     | 🔒 Implemented (not yet published) | postMessage, postToThread                          |
+| GitHub       | `@cognipipe/node-github`    | 🔒 Implemented (not yet published) | list-issues, get-pr, create-comment                |
+| Transform    | `@cognipipe/node-transform` | 🔒 Implemented (not yet published) | pick, parseCsv, template                           |
 
-> **Note:** `@cognipipe/node-http` is the only published node. OpenAI and Anthropic are implemented but not yet published; Slack, GitHub and Transform are stubs ready for community contribution!
+> **Note:** `@cognipipe/node-http` is the only published node. OpenAI, Anthropic, Slack, GitHub and Transform are fully implemented and reviewed, but not yet published to npm — they are pending the one-time bootstrap publish.
 
 > **Want a new node?**
 > [Request one](https://github.com/Aakif-Kohari/CogniPipe/issues/new?template=node_request.yml)
