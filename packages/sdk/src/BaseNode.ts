@@ -13,7 +13,7 @@ import type {
   NodeConfig,
   NodeOutput,
 } from '@cognipipe/types';
-import { CogniPipeError, COGNIPIPE_ERROR_CODES } from '@cognipipe/core';
+import { CogniPipeError, COGNIPIPE_ERROR_CODES, describeReceived } from '@cognipipe/core';
 import type { ZodType } from 'zod';
 
 /**
@@ -84,7 +84,9 @@ export abstract class BaseNode implements IBaseNode {
    * failures produce a CogniPipeError(NODE_CONFIG_INVALID), not a raw ZodError.
    *
    * Uses the same path-formatting convention as WorkflowValidator so that all
-   * validation errors across the engine look identical.
+   * validation errors across the engine look identical, and the same
+   * {@link describeReceived} bound on `context.received` so a rejected config
+   * value can never dump a secret or a large blob into logs.
    *
    * @param schema - Zod schema describing the node's config shape.
    * @param raw - The raw config from the workflow step.
@@ -124,7 +126,7 @@ export abstract class BaseNode implements IBaseNode {
       // Zod's issue.received is only populated for invalid_type issues. Traverse
       // raw using the issue path to reliably recover the actual received value
       // for every issue kind — mirrors WorkflowValidator's approach.
-      const receivedValue = issue.path.reduce<unknown>(
+      const rawReceived = issue.path.reduce<unknown>(
         (acc, seg) =>
           acc != null && typeof acc === 'object'
             ? (acc as Record<string | number, unknown>)[seg as string | number]
@@ -132,6 +134,7 @@ export abstract class BaseNode implements IBaseNode {
         raw,
       );
 
+      const receivedValue = describeReceived(rawReceived);
       const pathLabel = path.length > 0 ? `"${path}"` : '"(root)"';
 
       throw new CogniPipeError(`Node config validation failed at ${pathLabel}: ${issue.message}`, {
