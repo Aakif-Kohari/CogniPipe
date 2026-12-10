@@ -1,0 +1,95 @@
+import type { IBaseNode, IExecutionContext, NodeConfig, NodeOutput } from '@cognipipe/types';
+import { WorkflowScheduler } from '../../engine/WorkflowScheduler';
+import { WorkflowExecutor } from '../../engine/WorkflowExecutor';
+import { NodeRegistry } from '../../engine/NodeRegistry';
+import { CogniPipeError, isCogniPipeError } from '../../errors/CogniPipeError';
+import { COGNIPIPE_ERROR_CODES } from '../../errors/errorCodes';
+
+class EchoNode implements IBaseNode {
+  async execute(config: NodeConfig, _ctx: IExecutionContext): Promise<NodeOutput> {
+    return { echoed: config };
+  }
+}
+
+describe('WorkflowScheduler.schedule() — upfront workflow validation', () => {
+  let scheduler: WorkflowScheduler;
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: new Date('2026-01-01T00:00:00Z') });
+    const registry = new NodeRegistry();
+    registry.register('@cognipipe/node-echo', EchoNode);
+    scheduler = new WorkflowScheduler(new WorkflowExecutor(registry));
+  });
+
+  afterEach(() => {
+    scheduler.stopAll();
+    jest.useRealTimers();
+  });
+
+  it('throws NODE_NOT_REGISTERED at schedule() time, not at first fire, and arms nothing', () => {
+    expect.assertions(5);
+
+    try {
+      scheduler.schedule(
+        {
+          name: 'typo',
+          version: '1.0.0',
+          steps: [{ name: 'a', uses: '@cognipipe/node-ecko', config: {} }],
+        },
+        '* * * * *',
+      );
+    } catch (err) {
+      expect(isCogniPipeError(err)).toBe(true);
+      expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_NOT_REGISTERED);
+      expect((err as CogniPipeError).message).toContain('@cognipipe/node-ecko');
+    }
+
+    expect(scheduler.listJobs()).toHaveLength(0);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('throws CIRCULAR_DEPENDENCY at schedule() time', () => {
+    expect.assertions(2);
+
+    try {
+      scheduler.schedule(
+        {
+          name: 'cycle',
+          version: '1.0.0',
+          steps: [
+            { name: 'a', uses: '@cognipipe/node-echo', config: {}, dependsOn: ['b'] },
+            { name: 'b', uses: '@cognipipe/node-echo', config: {}, dependsOn: ['a'] },
+          ],
+        },
+        '* * * * *',
+      );
+    } catch (err) {
+      expect(isCogniPipeError(err)).toBe(true);
+      expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.CIRCULAR_DEPENDENCY);
+    }
+  });
+
+  it('does not consume an auto id when the workflow is rejected', () => {
+    expect(() =>
+      scheduler.schedule(
+        {
+          name: 'typo',
+          version: '1.0.0',
+          steps: [{ name: 'a', uses: '@cognipipe/node-missing', config: {} }],
+        },
+        '* * * * *',
+      ),
+    ).toThrow();
+
+    const job = scheduler.schedule(
+      {
+        name: 'ok',
+        version: '1.0.0',
+        steps: [{ name: 'a', uses: '@cognipipe/node-echo', config: {} }],
+      },
+      '* * * * *',
+    );
+
+    expect(job.id).toBe('job-1');
+  });
+});

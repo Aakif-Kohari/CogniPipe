@@ -31,6 +31,7 @@ import type {
   ExecutionEventName,
   ExecutionEventListener,
 } from '@cognipipe/types';
+import { randomUUID } from 'node:crypto';
 import { ExecutionContext } from './ExecutionContext.js';
 import { NodeRegistry } from './NodeRegistry.js';
 import { detectCycles } from './dag.js';
@@ -59,6 +60,11 @@ export interface ExecutionResult {
    * Empty array when all steps succeeded.
    */
   stepErrors: StepError[];
+  /**
+   * Identifier of this `run()` call (a UUID). Identical to the `runId` on every
+   * execution event the run emitted, so overlapping runs can be told apart.
+   */
+  runId: string;
 }
 
 /**
@@ -266,7 +272,8 @@ export class WorkflowExecutor {
    * A synchronous listener runs inline at the emit point, so keep it fast.
    * Listeners are registered on the executor instance and receive events from
    * every `run()` of it: events from overlapping runs (for example two scheduled
-   * jobs sharing one executor) interleave and carry no run identifier.
+   * jobs sharing one executor) interleave, and each payload's `runId` identifies
+   * which run it belongs to.
    *
    * @param event - The event name to subscribe to.
    * @param listener - Callback receiving that event's typed payload.
@@ -332,6 +339,41 @@ export class WorkflowExecutor {
   }
 
   /**
+   * Checks everything `run()` checks before executing a single step, without
+   * running anything: every step's `uses` is registered and the `dependsOn`
+   * graph has no cycle. `WorkflowScheduler.schedule()` calls this so a typo'd
+   * node type fails when the job is armed rather than at its first fire.
+   *
+   * @param config - A validated WorkflowConfig.
+   * @throws {CogniPipeError} NODE_NOT_REGISTERED if a step's `uses` is not registered.
+   * @throws {CogniPipeError} CIRCULAR_DEPENDENCY if `dependsOn` contains a cycle.
+   */
+  assertRunnable(config: WorkflowConfig): void {
+    // Every step's `uses` must be registered BEFORE any step runs: a typo in a
+    // later step must not leave earlier steps' side effects partially applied.
+    for (const step of config.steps) {
+      if (!this.#registry.has(step.uses)) {
+        throw new CogniPipeError(
+          `Step "${step.name}" uses "${step.uses}", which is not registered in the NodeRegistry. ` +
+            `Register it with registry.register('${step.uses}', YourNodeClass) before running the workflow.`,
+          {
+            code: COGNIPIPE_ERROR_CODES.NODE_NOT_REGISTERED,
+            context: { stepName: step.name, uses: step.uses },
+          },
+        );
+      }
+    }
+
+    const cycles = detectCycles(config.steps);
+    if (cycles.length > 0) {
+      throw new CogniPipeError(
+        `Workflow "${config.name}" has a circular dependency: ${cycles[0]}`,
+        { code: COGNIPIPE_ERROR_CODES.CIRCULAR_DEPENDENCY, context: { cycles } },
+      );
+    }
+  }
+
+  /**
    * Executes a validated workflow config using DAG-based parallel scheduling.
    * Steps with no unmet `dependsOn` entries run concurrently; a step waits for
    * every entry in its own `dependsOn` to complete before it starts.
@@ -357,27 +399,11 @@ export class WorkflowExecutor {
     // step runs. This is the most important correctness property of the
     // executor — a typo in a later step must not leave earlier steps' side
     // effects (e.g. an HTTP call, a Slack message) partially applied.
-    for (const step of config.steps) {
-      if (!this.#registry.has(step.uses)) {
-        throw new CogniPipeError(
-          `Step "${step.name}" uses "${step.uses}", which is not registered in the NodeRegistry. ` +
-            `Register it with registry.register('${step.uses}', YourNodeClass) before running the workflow.`,
-          {
-            code: COGNIPIPE_ERROR_CODES.NODE_NOT_REGISTERED,
-            context: { stepName: step.name, uses: step.uses },
-          },
-        );
-      }
-    }
+    // Registration + cycle checks, both upfront, before any node instantiation or scheduling.
+    this.assertRunnable(config);
 
-    // cycle detection, also upfront, before any node instantiation or scheduling
-    const cycles = detectCycles(config.steps);
-    if (cycles.length > 0) {
-      throw new CogniPipeError(
-        `Workflow "${config.name}" has a circular dependency: ${cycles[0]}`,
-        { code: COGNIPIPE_ERROR_CODES.CIRCULAR_DEPENDENCY, context: { cycles } },
-      );
-    }
+    // One identifier per run(), stamped on every event and returned in the result.
+    const runId = randomUUID();
 
     // 2. Seed the context and prepare the accumulator for continueOnError failures.
     let ctx = new ExecutionContext(initial ?? {});
@@ -471,7 +497,13 @@ export class WorkflowExecutor {
             throw fatalError;
           }
           try {
-            const stepError = await this.#runStep(config.name, step, ctx, scheduleContextWrite);
+            const stepError = await this.#runStep(
+              runId,
+              config.name,
+              step,
+              ctx,
+              scheduleContextWrite,
+            );
             if (stepError !== undefined) {
               stepErrors.push(stepError);
             }
@@ -511,7 +543,7 @@ export class WorkflowExecutor {
     const order = new Map(config.steps.map((s, i) => [s.name, i]));
     stepErrors.sort((a, b) => order.get(a.stepName)! - order.get(b.stepName)!);
 
-    return { context: ctx, stepErrors };
+    return { context: ctx, stepErrors, runId };
   }
 
   /**
@@ -522,6 +554,7 @@ export class WorkflowExecutor {
    * afterExecute() has succeeded, and `step:error` for any failure inside the
    * try block (see {@link WorkflowExecutor.on} for the delivery contract).
    *
+   * @param runId - Identifier of the enclosing `run()` call, carried on every event payload.
    * @param workflowName - The running workflow's `name`, carried on every event payload.
    * @param step - The step to execute.
    * @param ctx - The ExecutionContext as of the moment every entry in this
@@ -538,6 +571,7 @@ export class WorkflowExecutor {
    *   fatal (non-`continueOnError`) failure.
    */
   async #runStep(
+    runId: string,
     workflowName: string,
     step: StepConfig,
     ctx: ExecutionContext,
@@ -558,6 +592,7 @@ export class WorkflowExecutor {
     // origin for StepResult.durationMs and step:complete's durationMs.
     const stepStartTime = Date.now();
     this.#emit('step:start', {
+      runId,
       workflowName,
       stepName: step.name,
       uses: step.uses,
@@ -627,6 +662,7 @@ export class WorkflowExecutor {
       // write is already applied). Every field comes from the StepResult that
       // was just stored, so listeners and downstream interpolation never disagree.
       this.#emit('step:complete', {
+        runId,
         workflowName,
         stepName: step.name,
         uses: step.uses,
@@ -645,6 +681,7 @@ export class WorkflowExecutor {
       // decides whether to rethrow, so a fatal step's event always arrives
       // before run() rejects.
       this.#emit('step:error', {
+        runId,
         workflowName,
         stepName: step.name,
         uses: step.uses,
