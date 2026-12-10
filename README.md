@@ -261,6 +261,13 @@ All skill levels are welcome. The most common contribution is a **new node packa
                 </a>
             </td>
             <td align="center">
+                <a href="https://github.com/AbhishekSi04">
+                    <img src="https://avatars.githubusercontent.com/u/198265808?v=4" width="80;" alt="AbhishekSi04"/>
+                    <br />
+                    <sub><b>Abhishek Singh</b></sub>
+                </a>
+            </td>
+            <td align="center">
                 <a href="https://github.com/Chandana999-chan">
                     <img src="https://avatars.githubusercontent.com/u/232610228?v=4" width="80;" alt="Chandana999-chan"/>
                     <br />
@@ -281,6 +288,8 @@ All skill levels are welcome. The most common contribution is a **new node packa
                     <sub><b>Xayar145</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/erSpell">
                     <img src="https://avatars.githubusercontent.com/u/114104796?v=4" width="80;" alt="erSpell"/>
@@ -288,8 +297,6 @@ All skill levels are welcome. The most common contribution is a **new node packa
                     <sub><b>e_r_spell</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/mikemikimike">
                     <img src="https://avatars.githubusercontent.com/u/186855910?v=4" width="80;" alt="mikemikimike"/>

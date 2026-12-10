@@ -1,7 +1,7 @@
 # @cognipipe/node-github
 
-GitHub integration node for CogniPipe workflows. Lists issues, reads a pull request and posts a
-comment through the GitHub REST API, using Node's built-in `fetch` — no Octokit dependency.
+GitHub integration node for CogniPipe workflows. Lists issues, reads a pull request, posts a
+comment, and creates or closes an issue through the GitHub REST API, using Node's built-in `fetch` — no Octokit dependency.
 
 > **Status:** private package, not yet published to npm. First-publish and
 > Trusted Publisher setup on npmjs.com is a maintainer task tracked
@@ -39,6 +39,26 @@ steps:
       repo: your-org/your-repo
       issueNumber: 1
       body: '{{ steps.summarize.output.content }}'
+
+  - name: open-followup
+    uses: '@cognipipe/node-github'
+    dependsOn: ['summarize']
+    # No `retry:` here — create-issue is not idempotent (see "Retries and duplicates").
+    config:
+      action: create-issue
+      repo: your-org/your-repo
+      title: 'Follow up on the daily digest'
+      body: '{{ steps.summarize.output.content }}'
+      labels: ['digest']
+      assignees: ['octocat']
+
+  - name: close-stale
+    uses: '@cognipipe/node-github'
+    config:
+      action: close-issue
+      repo: your-org/your-repo
+      issueNumber: 12
+      reason: not_planned
 ```
 
 > **Interpolate `text`, not `issues`.** The engine's `{{ }}` interpolation converts values with
@@ -48,17 +68,17 @@ steps:
 
 ### Config
 
-`action` is **required** and selects which of the three shapes below applies. An unknown or missing
+`action` is **required** and selects which of the five shapes below applies. An unknown or missing
 `action` throws `CogniPipeError(NODE_CONFIG_INVALID)`.
 
 #### Every action
 
-| Field      | Type                                            | Required | Default                    | Notes                                                                                                                                                                                   |
-| ---------- | ----------------------------------------------- | -------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `action`   | `'list-issues' \| 'get-pr' \| 'create-comment'` | ✅       | —                          | Selects the action.                                                                                                                                                                     |
-| `repo`     | `string`                                        | ✅       | —                          | `'owner/name'`. Must match `/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/`, and neither segment may be `.` or `..` — the value is placed into the request path, so this prevents path traversal. |
-| `tokenEnv` | `string`                                        | —        | `'GITHUB_TOKEN'`           | **Name** of the env var holding your GitHub token. The node reads `process.env[tokenEnv]` — never put a raw token in config.                                                            |
-| `baseUrl`  | `string` (URL)                                  | —        | `'https://api.github.com'` | Override for GitHub Enterprise Server, e.g. `https://ghe.example.com/api/v3`. **Must be `https://`** so the token is never sent in cleartext.                                           |
+| Field      | Type                                                                               | Required | Default                    | Notes                                                                                                                                                                                   |
+| ---------- | ---------------------------------------------------------------------------------- | -------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `action`   | `'list-issues' \| 'get-pr' \| 'create-comment' \| 'create-issue' \| 'close-issue'` | ✅       | —                          | Selects the action.                                                                                                                                                                     |
+| `repo`     | `string`                                                                           | ✅       | —                          | `'owner/name'`. Must match `/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/`, and neither segment may be `.` or `..` — the value is placed into the request path, so this prevents path traversal. |
+| `tokenEnv` | `string`                                                                           | —        | `'GITHUB_TOKEN'`           | **Name** of the env var holding your GitHub token. The node reads `process.env[tokenEnv]` — never put a raw token in config.                                                            |
+| `baseUrl`  | `string` (URL)                                                                     | —        | `'https://api.github.com'` | Override for GitHub Enterprise Server, e.g. `https://ghe.example.com/api/v3`. **Must be `https://`** so the token is never sent in cleartext.                                           |
 
 #### `action: list-issues`
 
@@ -88,6 +108,38 @@ because GitHub models a pull request's conversation as issue comments.
 | ------------- | ------------------------ | -------- | ------- | ---------------------------------- |
 | `issueNumber` | `number` (positive int)  | ✅       | —       | Issue or pull request number.      |
 | `body`        | `string` (1–65536 chars) | ✅       | —       | Comment text. Markdown is allowed. |
+
+#### `action: create-issue`
+
+`POST /repos/{owner}/{repo}/issues` — expects HTTP `201`.
+
+| Field       | Type                     | Required | Default | Notes                                                  |
+| ----------- | ------------------------ | -------- | ------- | ------------------------------------------------------ |
+| `title`     | `string` (1–256 chars)   | ✅       | —       | Issue title.                                           |
+| `body`      | `string` (≤ 65536 chars) | —        | —       | Issue text. Markdown is allowed.                       |
+| `labels`    | `string[]`               | —        | —       | Every label must be a non-empty string.                |
+| `assignees` | `string[]` (at most 10)  | —        | —       | GitHub logins; every entry must be a non-empty string. |
+
+Only the optional fields you configure are sent; omitted ones are left out of the request body
+entirely.
+
+> **Labels and assignees can be dropped silently.** GitHub ignores `labels` and `assignees` that the
+> token is not permitted to set (for example when it lacks push access to the repository) and still
+> answers `201`. The created issue may therefore carry fewer labels or assignees than you asked for,
+> and the step will not fail.
+
+#### `action: close-issue`
+
+`PATCH /repos/{owner}/{repo}/issues/{issueNumber}` with `state: 'closed'` — expects HTTP `200`.
+
+| Field         | Type                           | Required | Default       | Notes                                        |
+| ------------- | ------------------------------ | -------- | ------------- | -------------------------------------------- |
+| `issueNumber` | `number` (positive int)        | ✅       | —             | Issue number — **or a pull request number**. |
+| `reason`      | `'completed' \| 'not_planned'` | —        | `'completed'` | Sent as `state_reason`.                      |
+
+> **This can close a pull request.** GitHub's issues endpoint also accepts pull request numbers, so
+> if `issueNumber` belongs to a pull request, that pull request is closed (not merged). The node does
+> not check what the number refers to, and a response for a pull request is returned normally.
 
 ### Output
 
@@ -127,6 +179,21 @@ an end-of-list signal.
 - `url` — the comment's browser URL (`html_url`).
 - `createdAt` — ISO 8601 timestamp.
 
+#### `create-issue`
+
+- `action` — `'create-issue'`.
+- `number` — the new issue's number.
+- `url` — the issue's browser URL (`html_url`).
+- `title` — the title GitHub stored.
+- `state` — the issue's state (`'open'` for a new issue).
+
+#### `close-issue`
+
+- `action` — `'close-issue'`.
+- `number` — the issue (or pull request) number.
+- `url` — its browser URL (`html_url`).
+- `state` — the state GitHub reports (`'closed'`).
+
 Downstream steps can read these via, for example:
 
 ```yaml
@@ -143,6 +210,8 @@ listed in the repo's `.env.example`).
 | `list-issues`    | **Issues: read**                                                 | `repo` (private repos) or `public_repo` (public) |
 | `get-pr`         | **Pull requests: read**                                          | `repo` (private repos) or `public_repo` (public) |
 | `create-comment` | **Issues: write** or **Pull requests: write** (either one works) | `repo` (private repos) or `public_repo` (public) |
+| `create-issue`   | **Issues: write**                                                | `repo` (private repos) or `public_repo` (public) |
+| `close-issue`    | **Issues: write** or **Pull requests: write** (either one works) | `repo` (private repos) or `public_repo` (public) |
 
 The node always sends a token — a missing one is a config error, even for a public repository.
 
@@ -160,7 +229,7 @@ config:
 
 Every call sends `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`,
 `X-GitHub-Api-Version: 2022-11-28` and `User-Agent: cognipipe-node-github` (GitHub rejects requests
-without a `User-Agent`). `create-comment` also sends `Content-Type: application/json`.
+without a `User-Agent`). `create-comment`, `create-issue` and `close-issue` also send `Content-Type: application/json`.
 
 ## Errors
 
@@ -169,7 +238,7 @@ message, `context` or `.cause`, and any response text echoed into a message is t
 
 | Situation                                                                                                                                                                                                                                                                                                                                                                            | Code                    |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------- |
-| Missing or unknown `action`, malformed `repo` (including `.` / `..` segments), out-of-range `perPage` / `page`, non-positive `number` / `issueNumber`, empty or oversized `body`, invalid `baseUrl`                                                                                                                                                                                  | `NODE_CONFIG_INVALID`   |
+| Missing or unknown `action`, malformed `repo` (including `.` / `..` segments), out-of-range `perPage` / `page`, non-positive `number` / `issueNumber`, empty or oversized `title` / `body`, more than 10 `assignees`, an empty label or assignee string, an unknown `reason`, invalid `baseUrl`                                                                                      | `NODE_CONFIG_INVALID`   |
 | The `tokenEnv` variable is unset or empty (the message names the **variable**) — raised before any request is made                                                                                                                                                                                                                                                                   | `NODE_CONFIG_INVALID`   |
 | The `tokenEnv` variable, after trimming surrounding whitespace, still contains whitespace, control or non-ASCII characters (a trailing newline is accepted; an internal line break is not)                                                                                                                                                                                           | `NODE_CONFIG_INVALID`   |
 | `baseUrl` is not `https://`                                                                                                                                                                                                                                                                                                                                                          | `NODE_CONFIG_INVALID`   |
@@ -177,21 +246,29 @@ message, `context` or `.cause`, and any response text echoed into a message is t
 | `401` — bad or expired token (the message names the env var to check)                                                                                                                                                                                                                                                                                                                | `STEP_EXECUTION_FAILED` |
 | `404` — wrong repo or number; for a private repo it **can also mean** the token cannot access it, and the message says so                                                                                                                                                                                                                                                            | `STEP_EXECUTION_FAILED` |
 | `403` / `429` with `x-ratelimit-remaining: 0` — the message includes the reset time from `x-ratelimit-reset` as ISO 8601. A valid `Retry-After` header (secondary rate limit, even when quota remains) is reported as the number of seconds to wait. If both are present, both are reported. A secondary-limit 403 with no timing headers is reported as 'wait at least one minute'. | `STEP_EXECUTION_FAILED` |
+| `410` — issues are disabled for this repository, **or** the issue or pull request was deleted; the message says so and includes GitHub's own `message` (token redacted, truncated to 500 characters)                                                                                                                                                                                 | `STEP_EXECUTION_FAILED` |
 | `422` — the message includes GitHub's own `message`                                                                                                                                                                                                                                                                                                                                  | `STEP_EXECUTION_FAILED` |
 | Any other non-2xx status                                                                                                                                                                                                                                                                                                                                                             | `STEP_EXECUTION_FAILED` |
-| `create-comment` receiving a success status other than `201`                                                                                                                                                                                                                                                                                                                         | `STEP_EXECUTION_FAILED` |
+| `create-comment` or `create-issue` receiving a success status other than `201`, or `close-issue` receiving one other than `200`                                                                                                                                                                                                                                                      | `STEP_EXECUTION_FAILED` |
 | Network failure or request timeout (30 s) — a sanitized copy of the original error (message redacted, error `code` kept) is attached as `.cause`                                                                                                                                                                                                                                     | `STEP_EXECUTION_FAILED` |
 | A body that is not JSON, or a success body missing fields this node relies on ("incomplete response")                                                                                                                                                                                                                                                                                | `STEP_EXECUTION_FAILED` |
 
 Retries are not performed in v1: a rate-limit or 5xx response is surfaced immediately.
 
-### Retries and duplicate comments
+### Retries and duplicates
 
 The node never retries on its own, but a workflow step can opt in with `retry:`. `create-comment` is
 **not idempotent**: if GitHub accepts the POST but the response is lost or unreadable (timeout,
 dropped connection, unreadable body), the step fails even though the comment may exist, and a retry
 posts a second one. Don't set `retry` on a `create-comment` step unless a duplicate comment is
-acceptable. `list-issues` and `get-pr` are read-only and safe to retry.
+acceptable.
+
+`create-issue` is **not idempotent** either: if GitHub creates the issue but the response is lost,
+the step fails and a workflow retry creates a **duplicate issue**. **Do not configure `retry:` on a
+`create-issue` step.** `close-issue` can be repeated: the issue stays closed and each attempt sends the same
+`state: 'closed'` and `state_reason`. GitHub documents `state_reason` as "ignored unless state is
+changed", so re-closing an already-closed issue should not be relied on to change its recorded
+reason. `list-issues` and `get-pr` are read-only and safe to retry.
 
 ## Security notes
 
