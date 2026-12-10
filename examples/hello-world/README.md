@@ -8,9 +8,9 @@ reads an earlier step's output from the shared context.
 
 The workflow fetches a random cat fact from the public `catfact.ninja` API in an
 HTTP step, then passes the response body into a transform step that picks just
-the `fact` and `length` fields. It is the smallest example that exercises
-the core building blocks a real CogniPipe pipeline relies on — a `name`/`version`
-header, two steps connected by `dependsOn`, and an `inputPath` of the form
+the `fact` and `length` fields. It is the smallest example that exercises the core
+building blocks a real CogniPipe pipeline relies on — a `name`/`version` header,
+two steps connected by `dependsOn`, and an `inputPath` of the form
 `steps.<step-name>.output.<path>` that reads one step's output from the next.
 The transform step uses `inputPath` rather than a `{{ }}` expression because
 `{{ }}` values reach a node as text, while `inputPath` hands the node the live
@@ -41,16 +41,16 @@ node apps/cli/dist/index.js test examples/hello-world/workflow.yaml
 
 `pnpm turbo build --filter=cognipipe` builds the CLI **and** its workspace
 dependencies (`@cognipipe/core`, `@cognipipe/types`) in the right order. Using
-`pnpm --filter cognipipe build` alone runs only the CLI's `tsc` and fails on
-a fresh checkout because the dependency `.d.ts` files are not built yet.
+`pnpm --filter cognipipe build` alone runs only the CLI's `tsc` and fails on a
+fresh checkout because the dependency `.d.ts` files are not built yet.
 
 `cognipipe test` also checks whether each `uses` package can be resolved from
 the CLI's context. Neither `@cognipipe/node-http` nor `@cognipipe/node-transform`
 is declared as a dependency of the `cognipipe` CLI package, so both availability
 checks fail today — this reflects the package-resolution boundary, not the
 implementation status of the nodes (`node-http` and `node-transform` are both
-implemented; see [Nodes used](#nodes-used) below). The structural checks — parse,
-schema validation, `dependsOn` references, and cycle detection — still pass.
+implemented; see [Nodes used](#nodes-used) below). The structural checks — parse, schema
+validation, `dependsOn` references, and cycle detection — still pass.
 
 For a guarantee that the YAML is structurally valid **today**, use the snippet
 in [Validate the YAML now](#validate-the-yaml-now) below. It exercises the same
@@ -103,9 +103,9 @@ example.
 
 The `fetch-fact` step is fully specified against the implemented `node-http`
 config (`url`, `method`), and the `log-result` step against the implemented
-`node-transform` config (`operation`, `inputPath`, `fields`). Both packages
-are still private and unpublished, so the workflow cannot run end to end until
-they can be resolved from the CLI (see [How to run](#how-to-run)).
+`node-transform` config (`operation`, `inputPath`, `fields`). Both packages are
+still private and unpublished, so the workflow cannot run end to end until they
+can be resolved from the CLI (see [How to run](#how-to-run)).
 
 ## Editor autocomplete
 
