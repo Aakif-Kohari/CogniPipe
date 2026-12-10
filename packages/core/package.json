@@ -23,7 +23,7 @@
   },
   "scripts": {
     "build": "tsc && tsc -p tsconfig.cjs.json && node scripts/postbuild-cjs.js",
-    "test": "jest --coverage",
+    "test": "cross-env TZ=Australia/Lord_Howe jest --coverage",
     "type-check": "tsc --noEmit",
     "lint": "eslint src/",
     "clean": "rm -rf dist *.tsbuildinfo"
@@ -35,6 +35,7 @@
   },
   "devDependencies": {
     "@types/js-yaml": "^4.0.9",
+    "cross-env": "^10.1.0",
     "fast-check": "^4.11.0"
   },
   "license": "MIT",
