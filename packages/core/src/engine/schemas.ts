@@ -53,13 +53,13 @@ export const StepConfigSchema = z.object({
   uses: z
     .string()
     .min(1, 'Step "uses" field must be a non-empty package name, e.g. "@cognipipe/node-http"')
-    .describe(
-      'Fully qualified node package name to execute, such as @cognipipe/node-http.',
-    ),
+    .describe('Fully qualified node package name to execute, such as @cognipipe/node-http.'),
   config: z
     .record(z.string(), z.unknown())
     .default({})
-    .describe('Node-specific configuration passed to the node. Omit this field when the node uses its defaults.'),
+    .describe(
+      'Node-specific configuration passed to the node. Omit this field when the node uses its defaults.',
+    ),
   dependsOn: z
     .array(z.string())
     .optional()
@@ -70,7 +70,9 @@ export const StepConfigSchema = z.object({
     .boolean()
     .optional()
     .describe('When true, the workflow continues if this step fails. Defaults to false.'),
-  retry: RetryConfigSchema.optional().describe('Optional retry policy applied when this step fails.'),
+  retry: RetryConfigSchema.optional().describe(
+    'Optional retry policy applied when this step fails.',
+  ),
 });
 
 /**
@@ -96,7 +98,9 @@ export const WorkflowConfigSchema = z
     steps: z
       .array(StepConfigSchema)
       .min(1, 'Workflow must have at least one step')
-      .describe('Ordered list of workflow steps. Steps may declare dependsOn to enable dependency-aware execution.'),
+      .describe(
+        'Ordered list of workflow steps. Steps may declare dependsOn to enable dependency-aware execution.',
+      ),
   })
   .superRefine((workflow, ctx) => {
     const names = new Set<string>();
