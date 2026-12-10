@@ -104,11 +104,29 @@ config:
 **Default:** `30000`
 
 Request timeout in milliseconds. Must be between 100 and 30,000.
+The timeout is one budget shared across every redirect hop, not per hop.
 
 ```yaml
 config:
   timeout: 10000
 ```
+
+## Redirects
+
+`node-http` resolves redirects itself (`redirect: 'manual'`) so every hop can be checked before a credential or a request body is forwarded to it. `fetch`'s default unconditional following is **not** used.
+
+| Rule                       | Behaviour                                                                                                                                |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Hop limit                  | At most **5** redirects. The 6th fails with `STEP_EXECUTION_FAILED`.                                                                     |
+| Protocol downgrade         | An `https:` → `http:` hop is **refused**; the request is never sent in cleartext.                                                        |
+| Non-http(s) protocol       | A hop to `ftp:`, `file:`, `data:`, … is **refused**.                                                                                     |
+| Cross-origin credentials   | `Authorization`, `Cookie`, `Proxy-Authorization` and `X-Api-Key` are dropped as soon as a hop leaves the origin of the configured `url`. |
+| `303`                      | Becomes `GET`, body dropped (RFC 9110).                                                                                                  |
+| `301` / `302`              | An unsafe method becomes `GET`, body dropped. `GET` is preserved.                                                                        |
+| `307` / `308`              | Method and body preserved.                                                                                                               |
+| Missing / invalid Location | Fails with `STEP_EXECUTION_FAILED`.                                                                                                      |
+
+Cross-origin **https** redirects are still followed — only the credential headers are removed. If a second origin genuinely needs credentials, add an explicit second step targeting it.
 
 ## Output
 
@@ -164,9 +182,12 @@ steps:
 
 All execution errors include the target URL and method in the error context for debugging.
 
+Error text is bounded and redacted: before a network error message reaches the error message or `.cause`, the values of your credential headers (`Authorization`, `Cookie`, `Proxy-Authorization`, `X-Api-Key`, including the bare token after a scheme such as `Bearer`) are replaced with `[redacted]`, then the text is cut to 500 characters. The `.cause` is a fresh `Error`; the original is never re-attached.
+
 ## Notes
 
 - **No external dependencies:** Uses Node.js 22's built-in `fetch`.
 - **Timeout safety:** Uses `AbortController` to cancel hung requests.
 - **Content-type aware:** Automatically parses JSON responses based on Content-Type header.
 - **Headers safety:** GET and DELETE requests never include a body, even if configured.
+- **Redirect safety:** https downgrades are refused and credential headers never leave the configured origin — see [Redirects](#redirects).

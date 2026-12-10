@@ -4,11 +4,14 @@
  * Generic HTTP node for CogniPipe workflows.
  * Supports GET, POST, PUT, DELETE, PATCH with configurable headers, body, and timeout.
  * Uses Node.js 22's built-in fetch — no external HTTP library required.
+ *
+ * Redirects are resolved by this node rather than by fetch, so every hop can be
+ * checked before a credential or a request body is forwarded to it.
  */
 
 import type { IExecutionContext, NodeConfig, NodeOutput } from '@cognipipe/types';
-import { BaseNode, CogniNode, defineConfig } from '@cognipipe/sdk';
-import { CogniPipeError, COGNIPIPE_ERROR_CODES } from '@cognipipe/core';
+import { BaseNode, CogniNode, defineConfig, boundedErrorText, sanitizeCause } from '@cognipipe/sdk';
+import { CogniPipeError, COGNIPIPE_ERROR_CODES, isCogniPipeError } from '@cognipipe/core';
 import { z } from 'zod';
 
 /**
@@ -35,6 +38,18 @@ const HttpNodeConfigSchema = z.object({
 
 const HttpNodeConfig = defineConfig(HttpNodeConfigSchema);
 
+/** Maximum redirect hops followed before the step fails. */
+const MAX_REDIRECTS = 5;
+
+/** Status codes this node resolves itself instead of letting fetch follow them. */
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/** Headers that carry credentials and must never leave the configured origin. */
+const CREDENTIAL_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization', 'x-api-key']);
+
+/** Shortest scheme-stripped credential worth redacting on its own (avoids blanking common letters). */
+const MIN_BARE_SECRET_CHARS = 8;
+
 /** Shape of the output stored in ExecutionContext after a successful HTTP step. */
 export interface HttpNodeOutput extends NodeOutput {
   /** HTTP status code, e.g. 200, 404, 500. */
@@ -52,10 +67,65 @@ export interface HttpNodeOutput extends NodeOutput {
   body: unknown;
 }
 
+/** True when `status` is a redirect this node resolves manually. */
+function isRedirect(status: number): boolean {
+  return REDIRECT_STATUSES.has(status);
+}
+
+/** Drops credential-bearing headers, case-insensitively, before a cross-origin hop. */
+function withoutCredentialHeaders(headers: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(headers).filter(([name]) => !CREDENTIAL_HEADERS.has(name.toLowerCase())),
+  );
+}
+
+/**
+ * Secrets to redact from any echoed error text: each credential header value, plus
+ * the part after an auth scheme ("Bearer abc" → "abc"), because a network error may
+ * echo only the bare token.
+ */
+function credentialValues(headers: Record<string, string>): string[] {
+  const values: string[] = [];
+
+  for (const [name, value] of Object.entries(headers)) {
+    if (!CREDENTIAL_HEADERS.has(name.toLowerCase()) || value.length === 0) {
+      continue;
+    }
+    values.push(value);
+
+    const spaceIndex = value.indexOf(' ');
+    if (spaceIndex > 0) {
+      const bare = value.slice(spaceIndex + 1).trim();
+      if (bare.length >= MIN_BARE_SECRET_CHARS) {
+        values.push(bare);
+      }
+    }
+  }
+
+  return values;
+}
+
+/** Discards a redirect response body so a stalled stream cannot outlive the step. */
+function discardBody(response: Response): void {
+  try {
+    void response.body?.cancel().catch(() => undefined);
+  } catch {
+    // An already-consumed or mocked stream can throw here; there is nothing to recover.
+  }
+}
+
 /**
  * Generic HTTP node for CogniPipe workflows.
  * Supports GET, POST, PUT, DELETE, and PATCH with configurable headers,
  * body, and timeout. Uses Node.js 22's built-in fetch — no external library.
+ *
+ * Redirect policy (max 5 hops, one shared timeout across all of them):
+ * - a hop that downgrades `https:` to `http:` is refused;
+ * - a hop to any non-http(s) protocol is refused;
+ * - `Authorization`, `Cookie`, `Proxy-Authorization` and `X-Api-Key` are dropped
+ *   as soon as a hop leaves the origin of the configured `url`;
+ * - `303` (and `301`/`302` for an unsafe method) become `GET` with no body,
+ *   while `307`/`308` preserve the method and body.
  *
  * @example
  * ```yaml
@@ -72,21 +142,125 @@ export interface HttpNodeOutput extends NodeOutput {
 export class HttpNode extends BaseNode {
   async execute(config: NodeConfig, _ctx: IExecutionContext): Promise<HttpNodeOutput> {
     const { url, method, headers, body, timeout } = HttpNodeConfig.parse(config);
+    const secrets = credentialValues(headers);
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeout);
 
     try {
-      const fetchOptions = {
-        method,
-        headers,
-        signal: controller.signal,
-      } as NonNullable<Parameters<typeof fetch>[1]>;
-      if (method !== 'GET' && method !== 'DELETE' && body !== undefined) {
-        fetchOptions.body = body;
+      const initial = new URL(url);
+      const initialOrigin = initial.origin;
+
+      // The first hop uses the configured string verbatim; only later hops use
+      // the normalised URL, so the request the user asked for is the request sent.
+      let requestUrl = url;
+      let requestProtocol = initial.protocol;
+      let requestMethod: string = method;
+      let requestHeaders: Record<string, string> = { ...headers };
+      let requestBody = method === 'GET' || method === 'DELETE' ? undefined : body;
+
+      let response: Response | undefined;
+
+      for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+        const init: RequestInit = {
+          method: requestMethod,
+          headers: requestHeaders,
+          signal: controller.signal,
+          redirect: 'manual',
+        };
+        if (requestBody !== undefined) {
+          init.body = requestBody;
+        }
+
+        const received = await fetch(requestUrl, init);
+
+        if (!isRedirect(received.status)) {
+          response = received;
+          break;
+        }
+
+        discardBody(received);
+
+        if (hop === MAX_REDIRECTS) {
+          throw new CogniPipeError(
+            `HTTP request to "${url}" exceeded ${MAX_REDIRECTS} redirects. Check the target for a redirect loop.`,
+            {
+              code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+              context: { url, method, maxRedirects: MAX_REDIRECTS },
+            },
+          );
+        }
+
+        const location = received.headers.get('location');
+        if (location === null || location.trim() === '') {
+          throw new CogniPipeError(
+            `HTTP request to "${url}" received a ${received.status} response with no Location header.`,
+            {
+              code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+              context: { url, method, status: received.status },
+            },
+          );
+        }
+
+        let next: URL;
+        try {
+          next = new URL(location, requestUrl);
+        } catch {
+          throw new CogniPipeError(
+            `HTTP request to "${url}" received a ${received.status} response with an unparseable Location header.`,
+            {
+              code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+              context: { url, method, status: received.status },
+            },
+          );
+        }
+
+        if (next.protocol !== 'http:' && next.protocol !== 'https:') {
+          throw new CogniPipeError(
+            `HTTP request to "${url}" was redirected to the unsupported protocol "${next.protocol}". Only http and https redirects are followed.`,
+            {
+              code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+              context: { url, method, protocol: next.protocol },
+            },
+          );
+        }
+
+        if (requestProtocol === 'https:' && next.protocol === 'http:') {
+          throw new CogniPipeError(
+            `HTTP request to "${url}" was redirected from https to http. Refusing to send the request in cleartext.`,
+            {
+              code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+              context: { url, method },
+            },
+          );
+        }
+
+        if (next.origin !== initialOrigin) {
+          requestHeaders = withoutCredentialHeaders(requestHeaders);
+        }
+
+        // RFC 9110: 303 always becomes GET; 301/302 turn an unsafe method into GET.
+        if (
+          received.status === 303 ||
+          ((received.status === 301 || received.status === 302) &&
+            requestMethod !== 'GET' &&
+            requestMethod !== 'HEAD')
+        ) {
+          requestMethod = 'GET';
+          requestBody = undefined;
+        }
+
+        requestUrl = next.toString();
+        requestProtocol = next.protocol;
       }
 
-      const response = await fetch(url, fetchOptions);
+      // istanbul ignore next -- the loop either assigns a response or throws
+      if (response === undefined) {
+        throw new CogniPipeError(`HTTP request to "${url}" did not produce a response.`, {
+          code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+          context: { url, method },
+        });
+      }
 
       const contentType = response.headers.get('content-type') ?? '';
       const parsedBody: unknown = contentType.includes('application/json')
@@ -109,12 +283,20 @@ export class HttpNode extends BaseNode {
         });
       }
 
+      // Redirect-policy errors already carry a bounded, secret-free message.
+      if (isCogniPipeError(err)) {
+        throw err;
+      }
+
       throw new CogniPipeError(
-        `HTTP request to "${url}" failed: ${err instanceof Error ? err.message : String(err)}`,
+        `HTTP request to "${url}" failed: ${boundedErrorText(
+          err instanceof Error ? err.message : String(err),
+          secrets,
+        )}`,
         {
           code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
           context: { url, method },
-          cause: err instanceof Error ? err : undefined,
+          cause: sanitizeCause(err, secrets),
         },
       );
     } finally {
