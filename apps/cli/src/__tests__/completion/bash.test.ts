@@ -12,7 +12,9 @@ const program = new Command('cognipipe')
       .description('Run a workflow')
       .argument('<workflow-file>')
       .option('--verbose', 'Show details')
-      .addOption(new Option('--package-manager <manager>', 'Package manager').choices(['pnpm', 'npm'])),
+      .addOption(
+        new Option('--package-manager <manager>', 'Package manager').choices(['pnpm', 'npm']),
+      ),
   )
   .addCommand(new Command('test').description('Validate a workflow').argument('<workflow-file>'));
 
@@ -33,11 +35,11 @@ describe('renderBashCompletion', () => {
       const syntax = spawnSync('bash', ['-n'], { input: script, encoding: 'utf8' });
       expect(syntax.status).toBe(0);
 
-      const behavior = spawnSync(
-        'bash',
-        ['-c', 'source /dev/stdin; COMP_WORDS=(cognipipe ""); COMP_CWORD=1; _cognipipe; printf "%s\\n" "${COMPREPLY[@]}"; COMP_WORDS=(cognipipe run --); COMP_CWORD=2; _cognipipe; printf "%s\\n" "${COMPREPLY[@]}"; COMP_WORDS=(cognipipe run --package-manager ""); COMP_CWORD=3; _cognipipe; printf "%s\\n" "${COMPREPLY[@]}"'],
-        { input: script, encoding: 'utf8' },
-      );
+      const behaviorScript = `${script}
+COMP_WORDS=(cognipipe ""); COMP_CWORD=1; _cognipipe; printf "%s\n" "\${COMPREPLY[@]}"
+COMP_WORDS=(cognipipe run --); COMP_CWORD=2; _cognipipe; printf "%s\n" "\${COMPREPLY[@]}"
+COMP_WORDS=(cognipipe run --package-manager ""); COMP_CWORD=3; _cognipipe; printf "%s\n" "\${COMPREPLY[@]}"`;
+      const behavior = spawnSync('bash', ['-c', behaviorScript], { encoding: 'utf8' });
       expect(behavior.status).toBe(0);
       expect(behavior.stdout).toContain('run');
       expect(behavior.stdout).toContain('test');
@@ -50,7 +52,14 @@ describe('renderBashCompletion', () => {
   }
 
   it('does not allow shell metacharacters in descriptions to escape generated literals', () => {
-    const hostileDescription = ["quotes", "'", '"', '$(touch /tmp/cognipipe-pwned)', '`cmd`', ': newline\nnext'].join(' ');
+    const hostileDescription = [
+      'quotes',
+      "'",
+      '"',
+      '$(touch /tmp/cognipipe-pwned)',
+      '`cmd`',
+      ': newline\nnext',
+    ].join(' ');
     const hostile = new Command('cognipipe').addCommand(
       new Command('run').description(hostileDescription),
     );

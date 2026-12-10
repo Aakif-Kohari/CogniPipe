@@ -27,9 +27,7 @@ type HiddenCommand = Command & { _hidden?: boolean };
 
 /** Returns whether a Commander command or option is hidden from help. */
 function isHidden(item: Command | Option): boolean {
-  return item instanceof Option
-    ? item.hidden
-    : Boolean((item as HiddenCommand)._hidden);
+  return item instanceof Option ? item.hidden : Boolean((item as HiddenCommand)._hidden);
 }
 
 /** Extracts option flags without relying on Commander’s display formatting. */
@@ -52,15 +50,15 @@ export function buildCommandSpec(program: Command): CommandSpec {
   const options = program.options
     .filter(option => !isHidden(option))
     .map(option => {
-    const flags = optionFlags(option);
-    const choices = option.argChoices;
+      const flags = optionFlags(option);
+      const choices = option.argChoices;
 
-    return {
-      flags,
-      description: option.description,
-      takesValue: Boolean(option.required || option.optional),
-      ...(choices && choices.length > 0 ? { choices: [...choices] } : {}),
-    };
+      return {
+        flags,
+        description: option.description,
+        takesValue: Boolean(option.required || option.optional),
+        ...(choices && choices.length > 0 ? { choices: [...choices] } : {}),
+      };
     });
 
   return {

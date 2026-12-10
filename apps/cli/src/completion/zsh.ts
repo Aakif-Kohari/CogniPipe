@@ -58,9 +58,7 @@ function commandBlock(command: CommandSpec): string {
  */
 export function renderZshCompletion(spec: CommandSpec): string {
   const commandDescriptions = spec.commands
-    .map(command =>
-      quoteZsh(`${command.name}:${escapeDescription(command.description)}`),
-    )
+    .map(command => quoteZsh(`${command.name}:${escapeDescription(command.description)}`))
     .join(' ');
 
   const rootOptions = optionSpecs(spec.options);
