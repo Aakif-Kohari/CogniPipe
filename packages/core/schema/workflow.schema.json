@@ -49,7 +49,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Names of steps that must complete successfully before this step can run."
+            "description": "Names of steps that must complete before this step can run. A successful result is not required when the dependency has continueOnError: true."
           },
           "continueOnError": {
             "type": "boolean",
@@ -73,7 +73,7 @@
               "backoff": {
                 "type": "string",
                 "enum": ["linear", "exponential"],
-                "description": "Retry delay strategy: linear increases the delay by a fixed amount; exponential doubles it. Defaults to a constant delay when omitted."
+                "description": "Retry delay strategy: linear uses a constant delay; exponential doubles the delay. Defaults to a constant delay when omitted."
               }
             },
             "required": ["attempts", "delayMs"],

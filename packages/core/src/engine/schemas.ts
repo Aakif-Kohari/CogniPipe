@@ -13,9 +13,21 @@ import { z } from 'zod';
  * Mirrors the RetryConfig interface in @cognipipe/types.
  */
 export const RetryConfigSchema = z.object({
-  attempts: z.number().int().min(1).max(10).describe('Maximum number of retry attempts after the initial failure. Must be between 1 and 10.'),
-  delayMs: z.number().int().min(0).describe('Delay in milliseconds before each retry. Must be zero or greater.'),
-  backoff: z.enum(['linear', 'exponential']).optional().describe('Retry delay strategy: linear increases the delay by a fixed amount; exponential doubles it. Defaults to a constant delay when omitted.'),
+  attempts: z
+    .number()
+    .int()
+    .min(1)
+    .max(10)
+    .describe('Maximum number of retry attempts after the initial failure. Must be between 1 and 10.'),
+  delayMs: z
+    .number()
+    .int()
+    .min(0)
+    .describe('Delay in milliseconds before each retry. Must be zero or greater.'),
+  backoff: z
+    .enum(['linear', 'exponential'])
+    .optional()
+    .describe('Retry delay strategy: linear uses a constant delay; exponential doubles the delay. Defaults to a constant delay when omitted.'),
 });
 
 /**
@@ -37,7 +49,10 @@ export const StepConfigSchema = z.object({
     .min(1, 'Step "uses" field must be a non-empty package name, e.g. "@cognipipe/node-http"')
     .describe('Fully qualified node package name to execute, such as @cognipipe/node-http.'),
   config: z.record(z.string(), z.unknown()).default({}).describe('Node-specific configuration passed to the node. Omit this field when the node uses its defaults.'),
-  dependsOn: z.array(z.string()).optional().describe('Names of steps that must complete successfully before this step can run.'),
+  dependsOn: z
+    .array(z.string())
+    .optional()
+    .describe('Names of steps that must complete before this step can run. A successful result is not required when the dependency has continueOnError: true.'),
   continueOnError: z.boolean().optional().describe('When true, the workflow continues if this step fails. Defaults to false.'),
   retry: RetryConfigSchema.optional().describe('Optional retry policy applied when this step fails.'),
 });

@@ -5,7 +5,7 @@
  * against drift from the source Zod schema.
  */
 
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { WorkflowValidator } from '../../engine/WorkflowValidator';
 import { getWorkflowJsonSchema } from '../../engine/workflowJsonSchema';
@@ -79,10 +79,16 @@ describe('getWorkflowJsonSchema', () => {
     }
   });
 
-  it('matches the committed schema artifact (run the core build to regenerate it)', () => {
-    const committed = JSON.parse(
-      readFileSync(resolve(process.cwd(), 'schema/workflow.schema.json'), 'utf-8'),
-    ) as unknown;
+  it('matches the committed schema artifact independently of build output', () => {
+    const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], {
+      encoding: 'utf-8',
+    }).trim();
+    const committedJson = execFileSync(
+      'git',
+      ['-C', repoRoot, 'show', 'HEAD:packages/core/schema/workflow.schema.json'],
+      { encoding: 'utf-8' },
+    );
+    const committed = JSON.parse(committedJson) as unknown;
 
     expect(committed).toEqual(getWorkflowJsonSchema());
   });
