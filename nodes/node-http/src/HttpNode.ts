@@ -29,6 +29,8 @@ const HttpNodeConfigSchema = z.object({
   headers: z.record(z.string(), z.string()).default({}),
   /** Request body as a serialised string. Ignored for GET and DELETE. */
   body: z.string().optional(),
+  /** Capture every Set-Cookie response header; disabled by default because values are secrets. */
+  captureSetCookie: z.boolean().default(false),
   /** Request timeout in milliseconds. Minimum 100ms, maximum 30,000ms. */
   timeout: z.number().int().min(100).max(30_000).default(30_000),
 });
@@ -45,6 +47,8 @@ export interface HttpNodeOutput extends NodeOutput {
   ok: boolean;
   /** Response headers as a plain key-value object. */
   headers: Record<string, string>;
+  /** All Set-Cookie values in response order, present only when captureSetCookie is true. */
+  setCookie?: string[];
   /**
    * Response body. Parsed as JSON when Content-Type contains "application/json",
    * returned as a raw string otherwise.
@@ -71,7 +75,7 @@ export interface HttpNodeOutput extends NodeOutput {
 @CogniNode({ type: '@cognipipe/node-http', version: '1.0.0' })
 export class HttpNode extends BaseNode {
   async execute(config: NodeConfig, _ctx: IExecutionContext): Promise<HttpNodeOutput> {
-    const { url, method, headers, body, timeout } = HttpNodeConfig.parse(config);
+    const { url, method, headers, body, timeout, captureSetCookie } = HttpNodeConfig.parse(config);
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeout);
@@ -98,6 +102,7 @@ export class HttpNode extends BaseNode {
         statusText: response.statusText,
         ok: response.ok,
         headers: Object.fromEntries(response.headers.entries()),
+        ...(captureSetCookie ? { setCookie: response.headers.getSetCookie() } : {}),
         body: parsedBody,
       };
     } catch (err) {

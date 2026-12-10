@@ -83,6 +83,31 @@ config:
     X-Custom-Header: 'custom-value'
 ```
 
+### `captureSetCookie` (optional)
+
+**Type:** `boolean`
+
+**Default:** `false`
+
+When enabled, the output includes `setCookie: string[]` with every `Set-Cookie`
+response header value in its original order. When disabled, the `setCookie`
+output key is omitted and existing output remains unchanged.
+
+The ordinary `headers` object is unchanged. It is not a reliable way to read
+multiple `Set-Cookie` values because duplicate headers are collapsed when
+converted to a plain object.
+
+**Security:** Cookie values commonly contain session credentials. Enable this
+option only when the workflow needs them, and treat the resulting values as
+secrets. Workflow output may be retained in execution context or shown by
+verbose logging; do not enable capture in workflows whose output is exposed to
+untrusted users.
+
+```yaml
+config:
+  captureSetCookie: true
+```
+
 ### `body` (optional)
 
 **Type:** `string`
@@ -128,6 +153,9 @@ interface HttpNodeOutput {
   /** Response headers as Record<string, string> */
   headers: Record<string, string>;
 
+  /** All Set-Cookie values, present only when captureSetCookie is true */
+  setCookie?: string[];
+
   /**
    * Response body.
    * Parsed as JSON if Content-Type includes "application/json",
@@ -169,4 +197,5 @@ All execution errors include the target URL and method in the error context for 
 - **No external dependencies:** Uses Node.js 22's built-in `fetch`.
 - **Timeout safety:** Uses `AbortController` to cancel hung requests.
 - **Content-type aware:** Automatically parses JSON responses based on Content-Type header.
+- **Opt-in cookie capture:** Captures all `Set-Cookie` values only when explicitly enabled; treat them as secrets.
 - **Headers safety:** GET and DELETE requests never include a body, even if configured.

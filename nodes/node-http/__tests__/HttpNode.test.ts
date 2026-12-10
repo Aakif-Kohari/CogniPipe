@@ -24,15 +24,18 @@ function mockResponse(
     statusText?: string;
     contentType?: string;
     body?: unknown;
+    setCookie?: string[];
   } = {},
 ): Response {
-  const { status = 200, statusText = 'OK', contentType = 'application/json', body = {} } = options;
+  const { status = 200, statusText = 'OK', contentType = 'application/json', body = {}, setCookie = [] } = options;
+  const headers = new Headers({ 'content-type': contentType });
+  for (const value of setCookie) headers.append('set-cookie', value);
 
   return {
     status,
     statusText,
     ok: status >= 200 && status < 300,
-    headers: new Headers({ 'content-type': contentType }),
+    headers,
     json: jest.fn(async () => body),
     text: jest.fn(async () => JSON.stringify(body)),
   } as unknown as Response;
@@ -309,6 +312,45 @@ describe('HttpNode', () => {
       expect(output.headers).toBeDefined();
       expect(typeof output.headers).toBe('object');
       expect(output.headers instanceof Headers).toBe(false);
+    });
+  });
+
+  describe('Set-Cookie capture', () => {
+    it('does not expose Set-Cookie values unless captureSetCookie is enabled', async () => {
+      mockFetch.mockResolvedValueOnce(
+        mockResponse({ setCookie: ['session=one; HttpOnly', 'csrf=two; Secure'] }),
+      );
+
+      const node = new HttpNode();
+      const output = await node.execute({ url: 'https://api.example.com/data' }, mockContext);
+
+      expect(output).not.toHaveProperty('setCookie');
+    });
+
+    it('captures every Set-Cookie value in response order when enabled', async () => {
+      mockFetch.mockResolvedValueOnce(
+        mockResponse({ setCookie: ['session=one; HttpOnly', 'csrf=two; Secure'] }),
+      );
+
+      const node = new HttpNode();
+      const output = await node.execute(
+        { url: 'https://api.example.com/data', captureSetCookie: true },
+        mockContext,
+      );
+
+      expect(output.setCookie).toEqual(['session=one; HttpOnly', 'csrf=two; Secure']);
+    });
+
+    it('returns an empty array when capture is enabled and no cookies are present', async () => {
+      mockFetch.mockResolvedValueOnce(mockResponse());
+
+      const node = new HttpNode();
+      const output = await node.execute(
+        { url: 'https://api.example.com/data', captureSetCookie: true },
+        mockContext,
+      );
+
+      expect(output.setCookie).toEqual([]);
     });
   });
 
