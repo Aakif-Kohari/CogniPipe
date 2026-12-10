@@ -56,7 +56,10 @@ export const StepConfigSchema = z.object({
     .describe(
       'Fully qualified node package name to execute, such as @cognipipe/node-http.',
     ),
-  config: z.record(z.string(), z.unknown()).default({}).describe('Node-specific configuration passed to the node. Omit this field when the node uses its defaults.'),
+  config: z
+    .record(z.string(), z.unknown())
+    .default({})
+    .describe('Node-specific configuration passed to the node. Omit this field when the node uses its defaults.'),
   dependsOn: z
     .array(z.string())
     .optional()

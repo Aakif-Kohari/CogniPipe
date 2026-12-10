@@ -33,6 +33,7 @@ describe('getWorkflowJsonSchema', () => {
       required: ['name', 'version', 'steps'],
     });
     expect(schema.required).toEqual(['name', 'version', 'steps']);
+    expect(schema.additionalProperties).not.toBe(false);
   });
 
   it('describes step inputs and leaves defaulted config optional in input mode', () => {
@@ -43,6 +44,7 @@ describe('getWorkflowJsonSchema', () => {
     const step = asRecord(steps.items);
     expect(step.required).toEqual(['name', 'uses']);
     expect(step.required).not.toContain('config');
+    expect(step.additionalProperties).not.toBe(false);
 
     const stepProperties = propertyMap(step);
     expect(asRecord(stepProperties.name).pattern).toBe('^[a-z][a-z0-9-_]*$');
@@ -104,7 +106,10 @@ describe('getWorkflowJsonSchema', () => {
     const validator = new WorkflowValidator();
 
     try {
-      validator.validate({ name: 'my-workflow', steps: [{ name: 'fetch-data', uses: '@cognipipe/node-http' }] });
+      validator.validate({
+        name: 'my-workflow',
+        steps: [{ name: 'fetch-data', uses: '@cognipipe/node-http' }],
+      });
       throw new Error('Expected validation to fail');
     } catch (error) {
       expect(isCogniPipeError(error)).toBe(true);
