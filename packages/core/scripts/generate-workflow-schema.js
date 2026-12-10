@@ -15,7 +15,7 @@ const schemaDir = join(__dirname, '..', 'schema');
 const schemaPath = join(schemaDir, 'workflow.schema.json');
 
 mkdirSync(schemaDir, { recursive: true });
-const json = await format(`${JSON.stringify(getWorkflowJsonSchema(), null, 2)}\\n`, {
+const json = await format(JSON.stringify(getWorkflowJsonSchema(), null, 2) + '\n', {
   filepath: schemaPath,
 });
 writeFileSync(schemaPath, json);

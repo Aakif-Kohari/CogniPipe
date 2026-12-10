@@ -6,7 +6,6 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { resolve } from 'node:path';
 import { WorkflowValidator } from '../../engine/WorkflowValidator';
 import { getWorkflowJsonSchema } from '../../engine/workflowJsonSchema';
 import { isCogniPipeError } from '../../errors/CogniPipeError';
