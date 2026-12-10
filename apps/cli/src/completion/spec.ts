@@ -49,7 +49,9 @@ function hasFileArgument(args: readonly Argument[]): boolean {
  * sync with what the CLI actually exposes to users.
  */
 export function buildCommandSpec(program: Command): CommandSpec {
-  const options = program.options.filter(option => !isHidden(option)).map(option => {
+  const options = program.options
+    .filter(option => !isHidden(option))
+    .map(option => {
     const flags = optionFlags(option);
     const choices = option.argChoices;
 
@@ -59,7 +61,7 @@ export function buildCommandSpec(program: Command): CommandSpec {
       takesValue: Boolean(option.required || option.optional),
       ...(choices && choices.length > 0 ? { choices: [...choices] } : {}),
     };
-  });
+    });
 
   return {
     name: program.name(),
