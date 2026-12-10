@@ -61,7 +61,7 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 10,
-                "description": "Maximum number of retry attempts after the initial failure. Must be between 1 and 10."
+                "description": "Maximum number of executions for this step, including the initial execution. Must be between 1 and 10."
               },
               "delayMs": {
                 "type": "integer",
