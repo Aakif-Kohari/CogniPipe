@@ -73,12 +73,13 @@ steps:
 
 #### Every action
 
-| Field      | Type                                                                               | Required | Default                    | Notes                                                                                                                                                                                   |
-| ---------- | ---------------------------------------------------------------------------------- | -------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `action`   | `'list-issues' \| 'get-pr' \| 'create-comment' \| 'create-issue' \| 'close-issue'` | ✅       | —                          | Selects the action.                                                                                                                                                                     |
-| `repo`     | `string`                                                                           | ✅       | —                          | `'owner/name'`. Must match `/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/`, and neither segment may be `.` or `..` — the value is placed into the request path, so this prevents path traversal. |
-| `tokenEnv` | `string`                                                                           | —        | `'GITHUB_TOKEN'`           | **Name** of the env var holding your GitHub token. The node reads `process.env[tokenEnv]` — never put a raw token in config.                                                            |
-| `baseUrl`  | `string` (URL)                                                                     | —        | `'https://api.github.com'` | Override for GitHub Enterprise Server, e.g. `https://ghe.example.com/api/v3`. **Must be `https://`** so the token is never sent in cleartext.                                           |
+| Field             | Type                                                                               | Required | Default                    | Notes                                                                                                                                                                                   |
+| ----------------- | ---------------------------------------------------------------------------------- | -------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `action`          | `'list-issues' \| 'get-pr' \| 'create-comment' \| 'create-issue' \| 'close-issue'` | ✅       | —                          | Selects the action.                                                                                                                                                                     |
+| `repo`            | `string`                                                                           | ✅       | —                          | `'owner/name'`. Must match `/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/`, and neither segment may be `.` or `..` — the value is placed into the request path, so this prevents path traversal. |
+| `tokenEnv`        | `string`                                                                           | —        | `'GITHUB_TOKEN'`           | **Name** of the env var holding your GitHub token. The node reads `process.env[tokenEnv]` — never put a raw token in config.                                                            |
+| `rateLimitPolicy` | `{ maxRetries, initialDelayMs, respectRetryAfter? }`                               | —        | —                          | Opt-in retry of rate-limited responses (429, and a 403 with `Retry-After` or a secondary-limit message). See [Retries and duplicates](#retries-and-duplicates).                         |
+| `baseUrl`         | `string` (URL)                                                                     | —        | `'https://api.github.com'` | Override for GitHub Enterprise Server, e.g. `https://ghe.example.com/api/v3`. **Must be `https://`** so the token is never sent in cleartext.                                           |
 
 #### `action: list-issues`
 
@@ -253,15 +254,25 @@ message, `context` or `.cause`, and any response text echoed into a message is t
 | Network failure or request timeout (30 s) — a sanitized copy of the original error (message redacted, error `code` kept) is attached as `.cause`                                                                                                                                                                                                                                     | `STEP_EXECUTION_FAILED` |
 | A body that is not JSON, or a success body missing fields this node relies on ("incomplete response")                                                                                                                                                                                                                                                                                | `STEP_EXECUTION_FAILED` |
 
-Retries are not performed in v1: a rate-limit or 5xx response is surfaced immediately.
+Rate-limit and 5xx responses are surfaced immediately unless you set `rateLimitPolicy` (see [Retries and duplicates](#retries-and-duplicates)).
 
 ### Retries and duplicates
 
-The node never retries on its own, but a workflow step can opt in with `retry:`. `create-comment` is
-**not idempotent**: if GitHub accepts the POST but the response is lost or unreadable (timeout,
-dropped connection, unreadable body), the step fails even though the comment may exist, and a retry
-posts a second one. Don't set `retry` on a `create-comment` step unless a duplicate comment is
-acceptable.
+The node does not retry unless you opt in. Two mechanisms exist:
+
+- **`rateLimitPolicy`** (node config: `{ maxRetries, initialDelayMs, respectRetryAfter? }`) retries only
+  responses GitHub documents as "wait, then retry": HTTP 429, and a 403 that carries `Retry-After` or names the
+  secondary rate limit. It backs off exponentially and honours `Retry-After` unless `respectRetryAfter: false`.
+  A primary-quota 403 (`x-ratelimit-remaining: 0`, reset up to an hour away) is **not** retried. Nothing was
+  performed on these responses, so this is safe for every action, including `create-comment` and `create-issue`.
+- **`retry:`** (step level) re-runs the whole call after any failure. `create-comment` is
+  **not idempotent**: if GitHub accepts the POST but the response is lost or unreadable (timeout,
+  dropped connection, unreadable body), the step fails even though the comment may exist, and a retry
+  posts a second one. Don't set `retry` on a `create-comment` step unless a duplicate comment is
+  acceptable. A failed `create-comment` or `create-issue` whose request may have been performed
+  (timeout, dropped connection, HTTP 5xx, an unreadable or unexpected success response) carries
+  `context.outcomeUnknown: true`; check the repository before retrying. `close-issue`, `list-issues`, `get-pr` and
+  4xx/429 failures are never flagged.
 
 `create-issue` is **not idempotent** either: if GitHub creates the issue but the response is lost,
 the step fails and a workflow retry creates a **duplicate issue**. **Do not configure `retry:` on a
@@ -273,10 +284,14 @@ reason. `list-issues` and `get-pr` are read-only and safe to retry.
 ## Security notes
 
 `tokenEnv` decides which environment variable is read and `baseUrl` decides where it is sent. The
-node requires `https://` but does not allow-list hosts. Treat workflow files as trusted code: anyone
-who can change those two fields (including through a `{{ }}` value derived from untrusted data) can
-send any environment variable to a host they choose. Don't run workflows from untrusted contributors
-with secrets in the environment, and don't interpolate untrusted data into `tokenEnv` or `baseUrl`.
+node requires `https://`. By default it does not restrict either, so anyone who can change those two fields
+(including through a `{{ }}` value derived from untrusted data) can send any environment variable to a host
+they choose. To close that, the operator can set `COGNIPIPE_ALLOWED_ENV_VARS` (comma-separated names or
+`PREFIX*`) and `COGNIPIPE_ALLOWED_HOSTS` (exact hosts or `*.example.com`) in the environment that runs
+`cognipipe`; the node then refuses any other variable or host with `NODE_CONFIG_INVALID`. The policy comes from
+the process environment, never from the workflow file, which could simply grant itself access. Don't run
+workflows from untrusted contributors with secrets in the environment, and don't interpolate untrusted data
+into `tokenEnv` or `baseUrl`.
 
 Redirects are followed only when they stay on the configured https origin (up to 5 hops); anything
 else fails the step.

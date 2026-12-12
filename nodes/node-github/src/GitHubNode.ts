@@ -6,9 +6,25 @@
  * Uses Node.js 22's built-in fetch — no Octokit dependency.
  */
 
-import { BaseNode, CogniNode, defineConfig } from '@cognipipe/sdk';
+import {
+  BaseNode,
+  CogniNode,
+  RateLimitError,
+  RateLimitPolicySchema,
+  RetryManager,
+  assertCredentialEnvAllowed,
+  assertCredentialHostAllowed,
+  defineConfig,
+} from '@cognipipe/sdk';
 import type { IExecutionContext, NodeConfig, NodeOutput } from '@cognipipe/types';
-import { CogniPipeError, isCogniPipeError, COGNIPIPE_ERROR_CODES } from '@cognipipe/core';
+import {
+  CogniPipeError,
+  isCogniPipeError,
+  COGNIPIPE_ERROR_CODES,
+  OUTCOME_UNKNOWN_CONTEXT_KEY,
+  boundedErrorText,
+  sanitizeCause,
+} from '@cognipipe/core';
 import { URL, URLSearchParams } from 'node:url';
 import { z } from 'zod';
 
@@ -36,6 +52,8 @@ const sharedFields = {
     }),
   /** GitHub API base URL for GitHub Enterprise Server. Must be https. Defaults to `https://api.github.com`. */
   baseUrl: z.string().url().optional(),
+  /** Opt-in: retry HTTP 429 (and 403 secondary-limit) responses with backoff. Omit to fail on the first one. */
+  rateLimitPolicy: RateLimitPolicySchema.optional(),
 };
 
 /** Config for the `list-issues` action. */
@@ -261,19 +279,13 @@ const USER_AGENT = 'cognipipe-node-github';
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_REDIRECTS = 5;
 
-/** Maximum characters of a response body echoed into an error message. */
-const MAX_ERROR_BODY_CHARS = 500;
-
 /**
  * Prepares text that came from outside this process (a response body, a network
  * error) for an error message: removes the token should an intermediary have
  * echoed it back, then bounds the length so a large body can't flood logs.
  */
 function toErrorText(text: string, token: string): string {
-  const redacted = text.split(token).join('[redacted]');
-  return redacted.length > MAX_ERROR_BODY_CHARS
-    ? `${redacted.slice(0, MAX_ERROR_BODY_CHARS)}… [truncated, ${redacted.length - MAX_ERROR_BODY_CHARS} more characters]`
-    : redacted;
+  return boundedErrorText(text, [token]);
 }
 
 /** Joins baseUrl + an API path without double slashes. Returns a URL the caller can add a query to. */
@@ -295,10 +307,15 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 }
 
 /** Error for a success response that lacks a field this node relies on. */
-function incompleteResponseError(what: string): CogniPipeError {
+function incompleteResponseError(what: string, mayHaveActed = false): CogniPipeError {
   return new CogniPipeError(
     `GitHub API returned an incomplete response: ${what} is missing required fields.`,
-    { code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED, context: { expected: what } },
+    {
+      code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+      // GitHub answered with a success status, so a write may well have happened; only the
+      // description of the result could not be read.
+      context: { expected: what, ...(mayHaveActed ? { [OUTCOME_UNKNOWN_CONTEXT_KEY]: true } : {}) },
+    },
   );
 }
 
@@ -307,40 +324,31 @@ function isAbortError(err: unknown): err is DOMException {
   return err instanceof DOMException && err.name === 'AbortError';
 }
 
-/** Reads a string `code` (ECONNREFUSED, ENOTFOUND, ...) off an error-like value. */
-function readErrorCode(value: unknown): string | undefined {
-  const code = asRecord(value)?.code;
-  return typeof code === 'string' ? code : undefined;
+/**
+ * Re-creates an HTTP-status error from `buildHttpError` with the outcome-unknown marker set, so a
+ * caller can tell that the server may have acted before the failure. Those errors carry no
+ * `cause`, so there is none to copy.
+ */
+function withUnknownOutcome(err: CogniPipeError): CogniPipeError {
+  return new CogniPipeError(err.message, {
+    code: err.code,
+    context: { ...err.context, [OUTCOME_UNKNOWN_CONTEXT_KEY]: true },
+  });
 }
 
 /**
- * Builds the value attached as `.cause`: a NEW Error with the message redacted and bounded,
- * keeping the original name and any string `code` (also from fetch's nested `cause`, where Node
- * puts ECONNREFUSED and friends). The original error is deliberately NOT attached: Node can put
- * a header value (the token) in its message, and `util.inspect()` prints `.cause` chains in full.
+ * Error for a request that timed out or never produced a usable response. `mayHaveActed` marks
+ * the failure with `outcomeUnknown` — the request was sent, so GitHub may have processed it.
  */
-function sanitizeCause(err: unknown, token: string): Error | undefined {
-  if (!(err instanceof Error)) {
-    return undefined;
-  }
-  const copy: Error & { code?: string } = new Error(toErrorText(err.message, token));
-  copy.name = err.name;
-  const code = readErrorCode(err) ?? readErrorCode(err.cause);
-  if (code !== undefined) {
-    copy.code = code;
-  }
-  return copy;
-}
-
-/** Error for a request that timed out or never produced a usable response. */
-function requestFailedError(err: unknown, token: string): CogniPipeError {
+function requestFailedError(err: unknown, token: string, mayHaveActed: boolean): CogniPipeError {
+  const unknownOutcome = mayHaveActed ? { [OUTCOME_UNKNOWN_CONTEXT_KEY]: true } : {};
   if (isAbortError(err)) {
     // Kept as the cause directly: a DOMException is not always `instanceof Error`
-    // (it isn't inside a Jest sandbox, which has its own realm), so sanitizeCause's
-    // `instanceof Error` check would silently drop it. Its message cannot contain the token.
+    // (it isn't inside a Jest sandbox, which has its own realm), so a `cause` built from it
+    // would silently drop it. Its message cannot contain the token.
     return new CogniPipeError(`GitHub API request timed out after ${DEFAULT_TIMEOUT_MS}ms.`, {
       code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-      context: { timeout: DEFAULT_TIMEOUT_MS },
+      context: { timeout: DEFAULT_TIMEOUT_MS, ...unknownOutcome },
       cause: err,
     });
   }
@@ -348,7 +356,8 @@ function requestFailedError(err: unknown, token: string): CogniPipeError {
     `GitHub API request failed: ${toErrorText(err instanceof Error ? err.message : String(err), token)}`,
     {
       code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-      cause: sanitizeCause(err, token),
+      ...(mayHaveActed ? { context: unknownOutcome } : {}),
+      cause: sanitizeCause(err, [token]),
     },
   );
 }
@@ -502,15 +511,35 @@ interface GitHubRequestOptions {
   body?: string;
   /** Exact 2xx status a success must have; any other status is an error. */
   expectedStatus?: number;
+  /** Opt-in retry of rate-limited responses; see {@link isRetryableRateLimit}. */
+  rateLimitPolicy?: z.output<typeof RateLimitPolicySchema> | undefined;
+}
+
+/**
+ * True for the responses GitHub documents as "wait, then retry": HTTP 429, and a 403 that carries a
+ * Retry-After header or names the secondary rate limit. A primary-limit 403 (quota used up, reset up
+ * to an hour away) is not retried — no backoff policy of a few attempts would outlast it.
+ */
+function isRetryableRateLimit(response: Response, bodyText: string): boolean {
+  if (response.status === 429) {
+    return true;
+  }
+  return (
+    response.status === 403 &&
+    (response.headers.get('retry-after') !== null || /secondary rate limit/i.test(bodyText))
+  );
 }
 
 /**
  * The one place that talks to GitHub: sends the required headers, enforces a 30 s
- * timeout (cleared in `finally`), turns every failure into a CogniPipeError and
+ * timeout per attempt (cleared in `finally`), turns every failure into a CogniPipeError and
  * returns the parsed JSON body as `unknown` — callers validate its shape.
+ *
+ * A failed POST that may already have taken effect (transport failure, unreadable or unexpected
+ * response, HTTP 5xx) carries `context.outcomeUnknown: true`.
  */
 async function githubRequest(options: GitHubRequestOptions): Promise<unknown> {
-  const { url, method, token, tokenEnv, repo, body, expectedStatus } = options;
+  const { url, method, token, tokenEnv, repo, body, expectedStatus, rateLimitPolicy } = options;
 
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
@@ -522,85 +551,104 @@ async function githubRequest(options: GitHubRequestOptions): Promise<unknown> {
     headers['Content-Type'] = 'application/json';
   }
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+  // POST creates something and is not idempotent; GET is read-only and PATCH closes an issue,
+  // which has the same end state however often it runs.
+  const mayHaveActed = method === 'POST';
+  const unknownOutcome = mayHaveActed ? { [OUTCOME_UNKNOWN_CONTEXT_KEY]: true } : {};
 
-  try {
-    let currentUrl = url;
-    // Definite assignment: the loop always assigns `response` before it can break.
-    let response!: Response;
-    for (let hop = 0; ; hop += 1) {
-      try {
-        response = await fetch(currentUrl, {
-          method,
-          headers,
-          body,
-          signal: controller.signal,
-          redirect: 'manual',
-        });
-      } catch (err) {
-        throw requestFailedError(err, token);
+  const attempt = async (): Promise<unknown> => {
+    // A fresh controller and deadline per attempt, so a retry is not born already expired.
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+
+    try {
+      let currentUrl = url;
+      // Definite assignment: the loop always assigns `response` before it can break.
+      let response!: Response;
+      for (let hop = 0; ; hop += 1) {
+        try {
+          response = await fetch(currentUrl, {
+            method,
+            headers,
+            body,
+            signal: controller.signal,
+            redirect: 'manual',
+          });
+        } catch (err) {
+          throw requestFailedError(err, token, mayHaveActed);
+        }
+        const location =
+          response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
+        if (location === null) {
+          break;
+        }
+        const next = new URL(location, currentUrl);
+        if (
+          next.protocol !== 'https:' ||
+          next.origin !== new URL(currentUrl).origin ||
+          hop >= MAX_REDIRECTS
+        ) {
+          throw new CogniPipeError(
+            `GitHub API redirected (HTTP ${response.status}) to a different origin, a non-https URL or too many times. Refusing to follow it so the request body and token stay with the configured host.`,
+            {
+              code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+              context: { status: response.status },
+            },
+          );
+        }
+        currentUrl = next.toString();
       }
-      const location =
-        response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
-      if (location === null) {
-        break;
+
+      if (!response.ok) {
+        // The status already says what went wrong, so an unreadable body (timeout
+        // mid-read, dropped connection) must not mask it.
+        const errBody = await response.text().catch(() => '');
+        const httpError = buildHttpError(response, errBody, token, tokenEnv, repo);
+        if (rateLimitPolicy !== undefined && isRetryableRateLimit(response, errBody)) {
+          throw new RateLimitError(httpError.message, response.headers.get('retry-after'));
+        }
+        // A 5xx may have been produced after GitHub had already created the thing.
+        throw mayHaveActed && response.status >= 500 ? withUnknownOutcome(httpError) : httpError;
       }
-      const next = new URL(location, currentUrl);
-      if (
-        next.protocol !== 'https:' ||
-        next.origin !== new URL(currentUrl).origin ||
-        hop >= MAX_REDIRECTS
-      ) {
+
+      if (expectedStatus !== undefined && response.status !== expectedStatus) {
+        // The body is never read on this path; abort so a stalled body can't outlive the 30 s limit.
+        controller.abort();
         throw new CogniPipeError(
-          `GitHub API redirected (HTTP ${response.status}) to a different origin, a non-https URL or too many times. Refusing to follow it so the request body and token stay with the configured host.`,
+          `GitHub API returned HTTP ${response.status} where HTTP ${expectedStatus} was expected. Check the target before retrying — the request may not have done what you intended.`,
           {
             code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-            context: { status: response.status },
+            context: { status: response.status, expectedStatus, ...unknownOutcome },
           },
         );
       }
-      currentUrl = next.toString();
-    }
 
-    if (!response.ok) {
-      // The status already says what went wrong, so an unreadable body (timeout
-      // mid-read, dropped connection) must not mask it.
-      const errBody = await response.text().catch(() => '');
-      throw buildHttpError(response, errBody, token, tokenEnv, repo);
+      let bodyText: string;
+      try {
+        bodyText = await response.text();
+      } catch (err) {
+        // A body that never finishes arriving (dropped connection → "terminated", or the timeout firing
+        // mid-read) is a transport failure, not a JSON problem.
+        throw requestFailedError(err, token, mayHaveActed);
+      }
+      try {
+        return JSON.parse(bodyText) as unknown;
+      } catch (err) {
+        throw new CogniPipeError(
+          `GitHub API returned a response that could not be parsed as JSON: ${toErrorText(err instanceof Error ? err.message : String(err), token)}`,
+          {
+            code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+            ...(mayHaveActed ? { context: unknownOutcome } : {}),
+            cause: sanitizeCause(err, [token]),
+          },
+        );
+      }
+    } finally {
+      clearTimeout(timeoutId);
     }
+  };
 
-    if (expectedStatus !== undefined && response.status !== expectedStatus) {
-      // The body is never read on this path; abort so a stalled body can't outlive the 30 s limit.
-      controller.abort();
-      throw new CogniPipeError(
-        `GitHub API returned HTTP ${response.status} where HTTP ${expectedStatus} was expected. Check the target before retrying — the request may not have done what you intended.`,
-        {
-          code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-          context: { status: response.status, expectedStatus },
-        },
-      );
-    }
-
-    let bodyText: string;
-    try {
-      bodyText = await response.text();
-    } catch (err) {
-      // A body that never finishes arriving (dropped connection → "terminated", or the timeout firing
-      // mid-read) is a transport failure, not a JSON problem.
-      throw requestFailedError(err, token);
-    }
-    try {
-      return JSON.parse(bodyText) as unknown;
-    } catch (err) {
-      throw new CogniPipeError(
-        `GitHub API returned a response that could not be parsed as JSON: ${toErrorText(err instanceof Error ? err.message : String(err), token)}`,
-        { code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED, cause: sanitizeCause(err, token) },
-      );
-    }
-  } finally {
-    clearTimeout(timeoutId);
-  }
+  return rateLimitPolicy === undefined ? attempt() : RetryManager.execute(attempt, rateLimitPolicy);
 }
 
 /**
@@ -733,13 +781,17 @@ function mapComment(raw: unknown): Pick<GitHubCreateCommentOutput, 'id' | 'url' 
     typeof comment.html_url !== 'string' ||
     typeof comment.created_at !== 'string'
   ) {
-    throw incompleteResponseError('a comment');
+    throw incompleteResponseError('a comment', true);
   }
   return { id: comment.id, url: comment.html_url, createdAt: comment.created_at };
 }
 
 /** Validates `number`, `html_url` and `state` — the fields shared by both issue write actions. */
-function mapIssueRef(raw: unknown, what: string): { number: number; url: string; state: string } {
+function mapIssueRef(
+  raw: unknown,
+  what: string,
+  mayHaveActed = false,
+): { number: number; url: string; state: string } {
   const issue = asRecord(raw);
   if (
     issue === null ||
@@ -749,7 +801,7 @@ function mapIssueRef(raw: unknown, what: string): { number: number; url: string;
     typeof issue.state !== 'string' ||
     issue.state === ''
   ) {
-    throw incompleteResponseError(what);
+    throw incompleteResponseError(what, mayHaveActed);
   }
   return { number: issue.number, url: issue.html_url, state: issue.state };
 }
@@ -758,10 +810,10 @@ function mapIssueRef(raw: unknown, what: string): { number: number; url: string;
 function mapCreatedIssue(
   raw: unknown,
 ): Pick<GitHubCreateIssueOutput, 'number' | 'url' | 'title' | 'state'> {
-  const ref = mapIssueRef(raw, 'the created issue');
+  const ref = mapIssueRef(raw, 'the created issue', true);
   const title = asRecord(raw)?.title;
   if (typeof title !== 'string') {
-    throw incompleteResponseError('the created issue');
+    throw incompleteResponseError('the created issue', true);
   }
   return { ...ref, title };
 }
@@ -833,6 +885,10 @@ export class GitHubNode extends BaseNode {
       );
     }
 
+    assertCredentialHostAllowed(baseUrl, { nodeLabel: 'GitHubNode', field: 'baseUrl' });
+    // Operator policy (COGNIPIPE_ALLOWED_ENV_VARS), checked before the variable is even read.
+    assertCredentialEnvAllowed(cfg.tokenEnv, { nodeLabel: 'GitHubNode', field: 'tokenEnv' });
+
     // Own-property check: process.env['toString'] would otherwise return the
     // inherited Object.prototype method and crash .trim() with a TypeError.
     const rawToken = Object.hasOwn(process.env, cfg.tokenEnv)
@@ -888,6 +944,7 @@ export class GitHubNode extends BaseNode {
       token,
       tokenEnv: cfg.tokenEnv,
       repo: cfg.repo,
+      rateLimitPolicy: cfg.rateLimitPolicy,
     });
     if (!Array.isArray(data)) {
       throw incompleteResponseError('the issues list');
@@ -923,6 +980,7 @@ export class GitHubNode extends BaseNode {
       token,
       tokenEnv: cfg.tokenEnv,
       repo: cfg.repo,
+      rateLimitPolicy: cfg.rateLimitPolicy,
     });
     return { action: 'get-pr', pullRequest: mapPullRequest(data) };
   }
@@ -946,6 +1004,7 @@ export class GitHubNode extends BaseNode {
       token,
       tokenEnv: cfg.tokenEnv,
       repo: cfg.repo,
+      rateLimitPolicy: cfg.rateLimitPolicy,
       body: JSON.stringify({ body: cfg.body }),
       expectedStatus: 201,
     });
@@ -989,6 +1048,7 @@ export class GitHubNode extends BaseNode {
       token,
       tokenEnv: cfg.tokenEnv,
       repo: cfg.repo,
+      rateLimitPolicy: cfg.rateLimitPolicy,
       body: JSON.stringify(payload),
       expectedStatus: 201,
     });
@@ -1014,6 +1074,7 @@ export class GitHubNode extends BaseNode {
       token,
       tokenEnv: cfg.tokenEnv,
       repo: cfg.repo,
+      rateLimitPolicy: cfg.rateLimitPolicy,
       body: JSON.stringify({ state: 'closed', state_reason: cfg.reason }),
       expectedStatus: 200,
     });
