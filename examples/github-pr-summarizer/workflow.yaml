@@ -1,0 +1,31 @@
+
+name: github-pr-summarizer
+version: '1.0.0'
+description: Fetches a pull request from GitHub, asks Claude to summarize it, and posts the summary back as a comment.
+
+steps:
+  - name: fetch-pr
+    uses: '@cognipipe/node-github'
+    config:
+      action: get-pr
+      repo: your-org/your-repo
+      number: 1
+
+  - name: summarize
+    uses: '@cognipipe/node-anthropic'
+    dependsOn: ['fetch-pr']
+    retry: { attempts: 3, delayMs: 1000, backoff: exponential }
+    config:
+      model: claude-sonnet-5
+      apiKeyEnv: ANTHROPIC_API_KEY
+      maxTokens: 400
+      prompt: 'Summarize this pull request for a reviewer in three bullet points. Title: {{ steps.fetch-pr.output.pullRequest.title }}. Merges {{ steps.fetch-pr.output.pullRequest.headRef }} into {{ steps.fetch-pr.output.pullRequest.baseRef }}. Changes: +{{ steps.fetch-pr.output.pullRequest.additions }} / -{{ steps.fetch-pr.output.pullRequest.deletions }} across {{ steps.fetch-pr.output.pullRequest.changedFiles }} files.'
+
+  - name: post-summary
+    uses: '@cognipipe/node-github'
+    dependsOn: ['summarize']
+    config:
+      action: create-comment
+      repo: your-org/your-repo
+      issueNumber: 1
+      body: '{{ steps.summarize.output.content }}'
