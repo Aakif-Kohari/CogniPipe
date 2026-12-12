@@ -7,9 +7,11 @@
  * version metadata, the NodeConfig type used in execute()'s signature,
  * defineConfig() for declaring a reusable, Zod-backed config parser once at
  * node class scope instead of inlining a schema inside execute(),
- * RetryManager for handling HTTP 429 rate limits in AI provider nodes via
- * AiRateLimitPolicy, and the shared error-redaction helpers every node should
- * use before echoing external text or a caught error.
+ * RetryManager (with RateLimitError and RateLimitPolicySchema) for handling HTTP 429
+ * rate limits via AiRateLimitPolicy, the opt-in credential allow-list helpers
+ * (assertCredentialEnvAllowed / assertCredentialHostAllowed), and the shared
+ * error-redaction helpers every node should use before echoing external text or a
+ * caught error.
  *
  * The redaction helpers are implemented in `@cognipipe/core` (the engine needs
  * them too, and core must never depend on sdk) and re-exported here so node
@@ -18,7 +20,7 @@
  * @example
  * ```typescript
  * import { BaseNode, CogniNode, defineConfig, RetryManager } from '@cognipipe/sdk';
- * import { boundedErrorText, sanitizeCause } from '@cognipipe/sdk';
+ * import { boundedErrorText, sanitizeCause, assertCredentialHostAllowed } from '@cognipipe/sdk';
  * import type { NodeConfig, CogniNodeOptions, ConfigDefinition, RateLimitAwareError } from '@cognipipe/sdk';
  * ```
  */
@@ -28,8 +30,16 @@ export type { CogniNodeOptions } from './decorators/CogniNode.js';
 export type { NodeConfig } from '@cognipipe/types';
 export { defineConfig } from './defineConfig.js';
 export type { ConfigDefinition } from './defineConfig.js';
-export { RetryManager, parseRetryAfter } from './RetryManager.js';
+export { RetryManager, RateLimitError, parseRetryAfter } from './RetryManager.js';
 export type { RateLimitAwareError } from './RetryManager.js';
+export { RateLimitPolicySchema } from './rateLimitPolicySchema.js';
+export {
+  ALLOWED_ENV_VARS_ENV,
+  ALLOWED_HOSTS_ENV,
+  assertCredentialEnvAllowed,
+  assertCredentialHostAllowed,
+} from './credentialPolicy.js';
+export type { CredentialPolicyOptions } from './credentialPolicy.js';
 export {
   MAX_RECEIVED_STRING_CHARS,
   MAX_ERROR_TEXT_CHARS,
@@ -38,4 +48,6 @@ export {
   boundedErrorText,
   describeReceived,
   sanitizeCause,
+  OUTCOME_UNKNOWN_CONTEXT_KEY,
+  isOutcomeUnknown,
 } from '@cognipipe/core';
