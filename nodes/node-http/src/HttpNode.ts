@@ -10,8 +10,20 @@
  */
 
 import type { IExecutionContext, NodeConfig, NodeOutput } from '@cognipipe/types';
-import { BaseNode, CogniNode, defineConfig, boundedErrorText, sanitizeCause } from '@cognipipe/sdk';
-import { CogniPipeError, COGNIPIPE_ERROR_CODES, isCogniPipeError } from '@cognipipe/core';
+import {
+  BaseNode,
+  CogniNode,
+  assertCredentialHostAllowed,
+  defineConfig,
+  boundedErrorText,
+  sanitizeCause,
+} from '@cognipipe/sdk';
+import {
+  CogniPipeError,
+  COGNIPIPE_ERROR_CODES,
+  OUTCOME_UNKNOWN_CONTEXT_KEY,
+  isCogniPipeError,
+} from '@cognipipe/core';
 import { z } from 'zod';
 
 /**
@@ -40,6 +52,9 @@ const HttpNodeConfig = defineConfig(HttpNodeConfigSchema);
 
 /** Maximum redirect hops followed before the step fails. */
 const MAX_REDIRECTS = 5;
+
+/** Options shared by every host allow-list check this node makes. */
+const HOST_POLICY_OPTIONS = { nodeLabel: 'HttpNode', field: 'url' } as const;
 
 /** Status codes this node resolves itself instead of letting fetch follow them. */
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -125,7 +140,16 @@ function discardBody(response: Response): void {
  * - `Authorization`, `Cookie`, `Proxy-Authorization` and `X-Api-Key` are dropped
  *   as soon as a hop leaves the origin of the configured `url`;
  * - `303` (and `301`/`302` for an unsafe method) become `GET` with no body,
- *   while `307`/`308` preserve the method and body.
+ *   while `307`/`308` preserve the method and body;
+ * - when the operator sets `COGNIPIPE_ALLOWED_HOSTS`, a hop to a host outside it is refused.
+ *
+ * Host allow-list: unset or blank means no restriction. When set (comma-separated; `*.example.com`
+ * matches subdomains only), a `url` whose host is not listed fails with `NODE_CONFIG_INVALID`
+ * before anything is sent.
+ *
+ * Outcome unknown: a POST, PUT, PATCH or DELETE that fails after the request was sent (timeout,
+ * dropped connection, unreadable response) carries `context.outcomeUnknown: true` because the
+ * server may have acted; re-running the step can repeat the write.
  *
  * @example
  * ```yaml
@@ -142,10 +166,19 @@ function discardBody(response: Response): void {
 export class HttpNode extends BaseNode {
   async execute(config: NodeConfig, _ctx: IExecutionContext): Promise<HttpNodeOutput> {
     const { url, method, headers, body, timeout } = HttpNodeConfig.parse(config);
+
+    // The policy comes from the operator's environment (COGNIPIPE_ALLOWED_HOSTS), not from the
+    // workflow file. Checked before anything is sent; every redirect hop is checked again below.
+    assertCredentialHostAllowed(url, HOST_POLICY_OPTIONS);
+
     const secrets = credentialValues(headers);
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeout);
+
+    // True while the request in flight, or the response being read, belongs to a write: from
+    // the moment fetch() is called the server may act, even if no response ever arrives.
+    let writeDispatched = false;
 
     try {
       const initial = new URL(url);
@@ -162,6 +195,8 @@ export class HttpNode extends BaseNode {
       let response: Response | undefined;
 
       for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+        writeDispatched = requestMethod !== 'GET';
+
         const init: RequestInit = {
           method: requestMethod,
           headers: requestHeaders,
@@ -235,6 +270,19 @@ export class HttpNode extends BaseNode {
           );
         }
 
+        try {
+          assertCredentialHostAllowed(next, HOST_POLICY_OPTIONS);
+        } catch (policyError) {
+          // assertCredentialHostAllowed only ever throws a CogniPipeError, so `message` is set.
+          throw new CogniPipeError(
+            `HTTP request to "${url}" was redirected to a host that is not allowed: ${(policyError as Error).message}`,
+            {
+              code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+              context: { url, method },
+            },
+          );
+        }
+
         if (next.origin !== initialOrigin) {
           requestHeaders = withoutCredentialHeaders(requestHeaders);
         }
@@ -275,11 +323,15 @@ export class HttpNode extends BaseNode {
         body: parsedBody,
       };
     } catch (err) {
+      // Only for a write whose request went out: the server may have acted even though no usable
+      // response came back. (A redirect-policy refusal below is not flagged: the server did answer.)
+      const unknownOutcome = writeDispatched ? { [OUTCOME_UNKNOWN_CONTEXT_KEY]: true } : {};
+
       // AbortController fires a DOMException with name 'AbortError' on timeout
       if (err instanceof DOMException && err.name === 'AbortError') {
         throw new CogniPipeError(`HTTP request to "${url}" timed out after ${timeout}ms.`, {
           code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-          context: { url, method, timeout },
+          context: { url, method, timeout, ...unknownOutcome },
         });
       }
 
@@ -295,7 +347,7 @@ export class HttpNode extends BaseNode {
         )}`,
         {
           code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-          context: { url, method },
+          context: { url, method, ...unknownOutcome },
           cause: sanitizeCause(err, secrets),
         },
       );

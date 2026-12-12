@@ -126,7 +126,13 @@ config:
 | `307` / `308`              | Method and body preserved.                                                                                                               |
 | Missing / invalid Location | Fails with `STEP_EXECUTION_FAILED`.                                                                                                      |
 
-Cross-origin **https** redirects are still followed — only the credential headers are removed. If a second origin genuinely needs credentials, add an explicit second step targeting it.
+Cross-origin **https** redirects are still followed — only the credential headers are removed. If a second origin genuinely needs credentials, add an explicit second step targeting it. A `307` or `308` also replays the request body to the new origin, so do not send a secret in the body to a URL that could redirect elsewhere; restrict destinations with the host allow-list below.
+
+## Host allow-list (opt-in)
+
+Set `COGNIPIPE_ALLOWED_HOSTS` to a comma-separated list of hosts in the environment that runs `cognipipe`, and the node refuses to send a request, or to follow a redirect, to any host that is not on it. A leading `*.` (for example `*.example.com`) matches subdomains only, not the bare domain. The policy comes from the process environment, never from the workflow file, so an untrusted workflow cannot widen it. Unset or blank means no restriction, which is the behaviour before this option existed.
+
+A `url` outside the list fails with `NODE_CONFIG_INVALID` before anything is sent. A redirect outside the list fails with `STEP_EXECUTION_FAILED`.
 
 ## Output
 
@@ -182,6 +188,8 @@ steps:
 
 All execution errors include the target URL and method in the error context for debugging.
 
+A `POST`, `PUT`, `PATCH` or `DELETE` that fails **after the request was sent** (timeout, dropped connection, a response whose body cannot be read) carries `context.outcomeUnknown: true`: the server may have acted even though no usable response arrived. Check the target before re-running the step, or the retry may repeat the write. `GET` is never flagged, and neither is a refused redirect (the server did answer).
+
 Error text is bounded and redacted: before a network error message reaches the error message or `.cause`, the values of your credential headers (`Authorization`, `Cookie`, `Proxy-Authorization`, `X-Api-Key`, including the bare token after a scheme such as `Bearer`) are replaced with `[redacted]`, then the text is cut to 500 characters. The `.cause` is a fresh `Error`; the original is never re-attached.
 
 ## Notes
@@ -191,3 +199,4 @@ Error text is bounded and redacted: before a network error message reaches the e
 - **Content-type aware:** Automatically parses JSON responses based on Content-Type header.
 - **Headers safety:** GET and DELETE requests never include a body, even if configured.
 - **Redirect safety:** https downgrades are refused and credential headers never leave the configured origin — see [Redirects](#redirects).
+- **Destination control:** `COGNIPIPE_ALLOWED_HOSTS` limits which hosts a request or redirect may reach — see [Host allow-list](#host-allow-list-opt-in).
