@@ -37,6 +37,7 @@ import { NodeRegistry } from './NodeRegistry.js';
 import { detectCycles } from './dag.js';
 import { CogniPipeError } from '../errors/CogniPipeError.js';
 import { COGNIPIPE_ERROR_CODES } from '../errors/errorCodes.js';
+import { isOutcomeUnknown } from '../errors/outcomeUnknown.js';
 
 /**
  * Details of a step that failed but was allowed to continue because
@@ -47,6 +48,11 @@ export interface StepError {
   stepName: string;
   /** The error thrown while running the step (config interpolation, beforeExecute(), or execute()). */
   error: CogniPipeError | Error;
+  /**
+   * Present (and `true`) only when the node reported `context.outcomeUnknown === true`: the
+   * write may have succeeded on the other side, so re-running the step can duplicate it.
+   */
+  outcomeUnknown?: true;
 }
 
 /**
@@ -680,6 +686,9 @@ export class WorkflowExecutor {
       // wrapper built below. It is emitted before the continueOnError branch
       // decides whether to rethrow, so a fatal step's event always arrives
       // before run() rejects.
+      // Only present when the node said the write may have taken effect — see isOutcomeUnknown().
+      const unknownOutcome = isOutcomeUnknown(error) ? ({ outcomeUnknown: true } as const) : {};
+
       this.#emit('step:error', {
         runId,
         workflowName,
@@ -689,6 +698,7 @@ export class WorkflowExecutor {
         continued: step.continueOnError === true,
         durationMs: Date.now() - stepStartTime,
         failedAt: new Date().toISOString(),
+        ...unknownOutcome,
       });
 
       if (step.continueOnError === true) {
@@ -698,6 +708,7 @@ export class WorkflowExecutor {
         return {
           stepName: step.name,
           error,
+          ...unknownOutcome,
         };
       }
 

@@ -89,6 +89,13 @@ export interface StepErrorEvent {
   durationMs: number;
   /** ISO 8601 timestamp of when the step failed. */
   failedAt: string;
+  /**
+   * Present (and `true`) only when the failed step's node reported
+   * `context.outcomeUnknown === true`: the write MAY have taken effect on the other
+   * side (a timeout or dropped connection after the request was sent), so re-running
+   * the step can duplicate it. Absent for a clean failure.
+   */
+  outcomeUnknown?: true;
 }
 
 /** Maps each execution event name to its payload type. */

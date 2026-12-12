@@ -22,6 +22,7 @@
  * - `errors/errorCodes`      — {@link COGNIPIPE_ERROR_CODES}, {@link CogniPipeErrorCode}
  * - `errors/redaction`       — {@link excerpt}, {@link redactSecrets}, {@link boundedErrorText},
  *   {@link describeReceived}, {@link sanitizeCause}, {@link MAX_RECEIVED_STRING_CHARS}, {@link MAX_ERROR_TEXT_CHARS}
+ * - `errors/outcomeUnknown` — {@link isOutcomeUnknown}, {@link OUTCOME_UNKNOWN_CONTEXT_KEY}
  * - `engine/WorkflowValidator` — {@link WorkflowValidator}
  * - `engine/schemas`         — {@link WorkflowConfigSchema}, {@link StepConfigSchema}, {@link RetryConfigSchema}
  * - `engine/WorkflowParser`  — {@link WorkflowParser}, {@link SUPPORTED_EXTENSIONS}, {@link SupportedExtension}
@@ -46,6 +47,7 @@ export {
   describeReceived,
   sanitizeCause,
 } from './errors/redaction.js';
+export { OUTCOME_UNKNOWN_CONTEXT_KEY, isOutcomeUnknown } from './errors/outcomeUnknown.js';
 export { WorkflowValidator } from './engine/WorkflowValidator.js';
 export { WorkflowConfigSchema, StepConfigSchema, RetryConfigSchema } from './engine/schemas.js';
 export { ExecutionContext } from './engine/ExecutionContext.js';

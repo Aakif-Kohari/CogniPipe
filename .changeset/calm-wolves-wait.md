@@ -1,0 +1,6 @@
+---
+'@cognipipe/core': minor
+'@cognipipe/types': minor
+---
+
+Let a node say that a failed write may already have taken effect. `@cognipipe/core` now exports `OUTCOME_UNKNOWN_CONTEXT_KEY` and `isOutcomeUnknown(err)`. When a step fails with a `CogniPipeError` whose `context.outcomeUnknown` is exactly `true`, the `step:error` event (`StepErrorEvent.outcomeUnknown` in `@cognipipe/types`) and the `StepError` entry in `ExecutionResult.stepErrors` carry `outcomeUnknown: true`, so an operator knows that re-running the step can repeat the write. The key is absent for every other failure. The engine's own step-level `retry:` does not consult it yet.
