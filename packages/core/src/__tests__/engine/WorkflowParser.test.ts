@@ -156,17 +156,21 @@ describe('WorkflowParser', () => {
 
     it('throws for a .ts extension before any file read', async () => {
       const err = await expectParseErrorAsync(() => parser.parseFile('workflow.ts'));
-      expect(err.message).toBe(
-        'Unsupported workflow file extension ".ts". Expected one of: .yaml, .yml, .json. Got: "workflow.ts"',
-      );
+      expect(isCogniPipeError(err)).toBe(true);
+      expect(err.code).toBe(COGNIPIPE_ERROR_CODES.WORKFLOW_PARSE_ERROR);
+      expect(err.message).toContain('.ts');
+      expect(err.message).toContain('workflow.ts');
+      expect(err.message).toContain('Rename the file');
       expect(mockReadFile).not.toHaveBeenCalled();
     });
 
     it('throws for a .txt extension before any file read', async () => {
       const err = await expectParseErrorAsync(() => parser.parseFile('notes.txt'));
-      expect(err.message).toBe(
-        'Unsupported workflow file extension ".txt". Expected one of: .yaml, .yml, .json. Got: "notes.txt"',
-      );
+      expect(isCogniPipeError(err)).toBe(true);
+      expect(err.code).toBe(COGNIPIPE_ERROR_CODES.WORKFLOW_PARSE_ERROR);
+      expect(err.message).toContain('.txt');
+      expect(err.message).toContain('notes.txt');
+      expect(err.message).toContain('Rename the file');
       expect(mockReadFile).not.toHaveBeenCalled();
     });
 

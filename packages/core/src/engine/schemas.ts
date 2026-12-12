@@ -13,9 +13,13 @@ import { z } from 'zod';
  * Mirrors the RetryConfig interface in @cognipipe/types.
  */
 export const RetryConfigSchema = z.object({
-  attempts: z.number().int().min(1).max(10),
-  delayMs: z.number().int().min(0),
-  backoff: z.enum(['linear', 'exponential']).optional(),
+  attempts: z
+    .number()
+    .int()
+    .min(1, 'Step retry attempts must be at least 1 and at most 10')
+    .max(10, 'Step retry attempts must be at least 1 and at most 10'),
+  delayMs: z.number().int().min(0, 'Step retry delay must be at least 0'),
+  backoff: z.enum(['linear', 'exponential'], 'Step retry backoff mode must be linear or exponential').optional(),
 });
 
 /**

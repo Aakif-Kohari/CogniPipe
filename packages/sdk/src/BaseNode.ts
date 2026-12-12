@@ -111,7 +111,7 @@ export abstract class BaseNode implements IBaseNode {
       // a failed safeParse(); this guard can't be hit without mocking Zod
       // internals in a way that would test nothing real
       if (!issue) {
-        throw new CogniPipeError('Node config validation failed.', {
+        throw new CogniPipeError('Node config validation failed. Check the config schema for field-level validation errors.', {
           code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID,
         });
       }
