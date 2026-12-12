@@ -160,6 +160,7 @@ describe('WorkflowParser', () => {
       expect(err.code).toBe(COGNIPIPE_ERROR_CODES.WORKFLOW_PARSE_ERROR);
       expect(err.message).toContain('.ts');
       expect(err.message).toContain('workflow.ts');
+      expect(err.message).toContain('Unsupported workflow file extension');
       expect(err.message).toContain('Rename the file');
       expect(mockReadFile).not.toHaveBeenCalled();
     });
@@ -170,6 +171,7 @@ describe('WorkflowParser', () => {
       expect(err.code).toBe(COGNIPIPE_ERROR_CODES.WORKFLOW_PARSE_ERROR);
       expect(err.message).toContain('.txt');
       expect(err.message).toContain('notes.txt');
+      expect(err.message).toContain('Unsupported workflow file extension');
       expect(err.message).toContain('Rename the file');
       expect(mockReadFile).not.toHaveBeenCalled();
     });

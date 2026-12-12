@@ -16,9 +16,14 @@ export const RetryConfigSchema = z.object({
   attempts: z
     .number()
     .int()
+    .refine(val => Number.isInteger(val), 'Step retry attempts must be an integer')
     .min(1, 'Step retry attempts must be at least 1 and at most 10')
     .max(10, 'Step retry attempts must be at least 1 and at most 10'),
-  delayMs: z.number().int().min(0, 'Step retry delay must be at least 0'),
+  delayMs: z
+    .number()
+    .int()
+    .refine(val => Number.isInteger(val), 'Step retry delay must be an integer')
+    .min(0, 'Step retry delay must be at least 0'),
   backoff: z
     .enum(['linear', 'exponential'], 'Step retry backoff mode must be linear or exponential')
     .optional(),
@@ -32,16 +37,20 @@ export const RetryConfigSchema = z.object({
 export const StepConfigSchema = z.object({
   name: z
     .string()
-    .min(1)
+    .min(1, 'Step name must have at least 1 character')
     .regex(
       /^[a-z][a-z0-9-_]*$/,
       'Step name must be lowercase, start with a letter, and contain only letters, numbers, hyphens, or underscores',
     ),
-  uses: z
-    .string()
-    .min(1, 'Step "uses" field must be a non-empty package name, e.g. "@cognipipe/node-http"'),
+  uses: z.string().min(1, 'Step "uses" field must be a non-empty package name'),
   config: z.record(z.string(), z.unknown()).default({}),
-  dependsOn: z.array(z.string()).optional(),
+  dependsOn: z
+    .array(z.string())
+    .optional()
+    .refine(
+      deps => deps == null || deps.every(d => typeof d === 'string'),
+      'Step dependsOn must be an array of strings',
+    ),
   continueOnError: z.boolean().optional(),
   retry: RetryConfigSchema.optional(),
 });

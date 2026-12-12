@@ -100,16 +100,22 @@ export class WorkflowParser {
       const code = (err as { code?: string } | null)?.code;
 
       if (code === 'ENOENT') {
-        throw new CogniPipeError(`Workflow file not found: "${filePath}".`, {
-          code: COGNIPIPE_ERROR_CODES.WORKFLOW_PARSE_ERROR,
-          cause: err as Error,
-        });
+        throw new CogniPipeError(
+          `Workflow file not found: "${filePath}". Check the path and try again.`,
+          {
+            code: COGNIPIPE_ERROR_CODES.WORKFLOW_PARSE_ERROR,
+            cause: err as Error,
+          },
+        );
       }
 
-      throw new CogniPipeError(`Failed to read workflow file "${filePath}".`, {
-        code: COGNIPIPE_ERROR_CODES.WORKFLOW_PARSE_ERROR,
-        cause: err as Error,
-      });
+      throw new CogniPipeError(
+        `Failed to read workflow file "${filePath}". Check that it is a readable file and try again.`,
+        {
+          code: COGNIPIPE_ERROR_CODES.WORKFLOW_PARSE_ERROR,
+          cause: err as Error,
+        },
+      );
     }
 
     return ext === '.json' ? this.parseJSON(content, filePath) : this.parseYAML(content, filePath);
