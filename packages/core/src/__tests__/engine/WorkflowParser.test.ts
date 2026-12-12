@@ -156,24 +156,31 @@ describe('WorkflowParser', () => {
 
     it('throws for a .ts extension before any file read', async () => {
       const err = await expectParseErrorAsync(() => parser.parseFile('workflow.ts'));
-      expect(err.message).toBe(
-        'Unsupported workflow file extension ".ts". Expected one of: .yaml, .yml, .json. Got: "workflow.ts"',
-      );
+      expect(isCogniPipeError(err)).toBe(true);
+      expect(err.code).toBe(COGNIPIPE_ERROR_CODES.WORKFLOW_PARSE_ERROR);
+      expect(err.message).toContain('.ts');
+      expect(err.message).toContain('workflow.ts');
+      expect(err.message).toContain('Unsupported workflow file extension');
+      expect(err.message).toContain('Rename the file');
       expect(mockReadFile).not.toHaveBeenCalled();
     });
 
     it('throws for a .txt extension before any file read', async () => {
       const err = await expectParseErrorAsync(() => parser.parseFile('notes.txt'));
-      expect(err.message).toBe(
-        'Unsupported workflow file extension ".txt". Expected one of: .yaml, .yml, .json. Got: "notes.txt"',
-      );
+      expect(isCogniPipeError(err)).toBe(true);
+      expect(err.code).toBe(COGNIPIPE_ERROR_CODES.WORKFLOW_PARSE_ERROR);
+      expect(err.message).toContain('.txt');
+      expect(err.message).toContain('notes.txt');
+      expect(err.message).toContain('Unsupported workflow file extension');
+      expect(err.message).toContain('Rename the file');
       expect(mockReadFile).not.toHaveBeenCalled();
     });
 
-    it('throws with the file path in the message on ENOENT', async () => {
+    it('throws with the file path and a fix hint in the message on ENOENT', async () => {
       mockReadFile.mockRejectedValue(makeErrnoException('ENOENT'));
       const err = await expectParseErrorAsync(() => parser.parseFile('/path/to/missing.yaml'));
       expect(err.message).toContain('/path/to/missing.yaml');
+      expect(err.message).toContain('Check the path and try again');
     });
 
     it('wraps a generic fs error with the original error as .cause', async () => {
@@ -181,6 +188,7 @@ describe('WorkflowParser', () => {
       mockReadFile.mockRejectedValue(fsError);
       const err = await expectParseErrorAsync(() => parser.parseFile('/path/to/locked.yaml'));
       expect(err.cause).toBe(fsError);
+      expect(err.message).toContain('Check that it is a readable file and try again');
     });
 
     it('throws for empty content in an otherwise valid file', async () => {

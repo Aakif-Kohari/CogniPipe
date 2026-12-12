@@ -85,9 +85,7 @@ export class WorkflowParser {
 
     if (!SUPPORTED_EXTENSIONS.includes(ext as SupportedExtension)) {
       throw new CogniPipeError(
-        `Unsupported workflow file extension "${ext}". Expected one of: ${SUPPORTED_EXTENSIONS.join(
-          ', ',
-        )}. Got: "${filePath}"`,
+        `Unsupported workflow file extension "${ext}" for "${filePath}". Rename the file to end in .yaml, .yml or .json.`,
         { code: COGNIPIPE_ERROR_CODES.WORKFLOW_PARSE_ERROR },
       );
     }
@@ -104,14 +102,20 @@ export class WorkflowParser {
       if (code === 'ENOENT') {
         throw new CogniPipeError(
           `Workflow file not found: "${filePath}". Check the path and try again.`,
-          { code: COGNIPIPE_ERROR_CODES.WORKFLOW_PARSE_ERROR, cause: err as Error },
+          {
+            code: COGNIPIPE_ERROR_CODES.WORKFLOW_PARSE_ERROR,
+            cause: err as Error,
+          },
         );
       }
 
-      throw new CogniPipeError(`Failed to read workflow file "${filePath}".`, {
-        code: COGNIPIPE_ERROR_CODES.WORKFLOW_PARSE_ERROR,
-        cause: err as Error,
-      });
+      throw new CogniPipeError(
+        `Failed to read workflow file "${filePath}". Check that it is a readable file and try again.`,
+        {
+          code: COGNIPIPE_ERROR_CODES.WORKFLOW_PARSE_ERROR,
+          cause: err as Error,
+        },
+      );
     }
 
     return ext === '.json' ? this.parseJSON(content, filePath) : this.parseYAML(content, filePath);
