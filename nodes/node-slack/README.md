@@ -106,17 +106,18 @@ The config is an `action`-keyed discriminated union with two actions: `postMessa
 `action` is omitted) and `postToThread`. Both share the same fields; `postToThread` adds `threadTs`
 and `replyBroadcast`.
 
-| Field            | Type                              | Required              | Default                   | Notes                                                                                                                                                                                                |
-| ---------------- | --------------------------------- | --------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `action`         | `'postMessage' \| 'postToThread'` | —                     | `'postMessage'`           | Which operation to run. An unknown value fails with `NODE_CONFIG_INVALID`.                                                                                                                           |
-| `channel`        | `string`                          | ✅                    | —                         | `"#general"` or a channel ID such as `"C0123ABCD"`. Channel IDs are more robust — they survive renames. Must be non-empty.                                                                           |
-| `text`           | `string`                          | ⚠️                    | —                         | Plain-text / mrkdwn message. When `blocks` is also set, this is the notification fallback. Must be non-empty if provided.                                                                            |
-| `blocks`         | `object[]`                        | ⚠️                    | —                         | Block Kit blocks, forwarded to Slack **unchanged**. 1–50 items; each must have a string `type`. The rest of each block is not validated here — Slack reports invalid blocks.                         |
-| `tokenEnv`       | `string`                          | —                     | `'SLACK_BOT_TOKEN'`       | **Name** of the env var holding the bot token. The node reads `process.env[tokenEnv]` — never put a raw token in config.                                                                             |
-| `unfurlLinks`    | `boolean`                         | —                     | Slack's default           | Sent as `unfurl_links`. Omitted from the request when not set.                                                                                                                                       |
-| `baseUrl`        | `string` (URL)                    | —                     | `https://slack.com/api`   | Override for proxies / test servers. **Must be `https://`** so the token is never sent in cleartext.                                                                                                 |
-| `threadTs`       | `string`                          | ✅ for `postToThread` | —                         | `postToThread` only. The parent message's `ts`, e.g. `"1712345678.000100"` — digits, a dot, digits. Sent as `thread_ts`. Not trimmed: surrounding whitespace is rejected with `NODE_CONFIG_INVALID`. |
-| `replyBroadcast` | `boolean`                         | —                     | Slack's default (`false`) | `postToThread` only. Sent as `reply_broadcast`: also show the reply in the channel, not just in the thread. Omitted from the request when not set.                                                   |
+| Field             | Type                                                 | Required              | Default                   | Notes                                                                                                                                                                                                |
+| ----------------- | ---------------------------------------------------- | --------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `action`          | `'postMessage' \| 'postToThread'`                    | —                     | `'postMessage'`           | Which operation to run. An unknown value fails with `NODE_CONFIG_INVALID`.                                                                                                                           |
+| `channel`         | `string`                                             | ✅                    | —                         | `"#general"` or a channel ID such as `"C0123ABCD"`. Channel IDs are more robust — they survive renames. Must be non-empty.                                                                           |
+| `text`            | `string`                                             | ⚠️                    | —                         | Plain-text / mrkdwn message. When `blocks` is also set, this is the notification fallback. Must be non-empty if provided.                                                                            |
+| `blocks`          | `object[]`                                           | ⚠️                    | —                         | Block Kit blocks, forwarded to Slack **unchanged**. 1–50 items; each must have a string `type`. The rest of each block is not validated here — Slack reports invalid blocks.                         |
+| `tokenEnv`        | `string`                                             | —                     | `'SLACK_BOT_TOKEN'`       | **Name** of the env var holding the bot token. The node reads `process.env[tokenEnv]` — never put a raw token in config.                                                                             |
+| `unfurlLinks`     | `boolean`                                            | —                     | Slack's default           | Sent as `unfurl_links`. Omitted from the request when not set.                                                                                                                                       |
+| `baseUrl`         | `string` (URL)                                       | —                     | `https://slack.com/api`   | Override for proxies / test servers. **Must be `https://`** so the token is never sent in cleartext.                                                                                                 |
+| `rateLimitPolicy` | `{ maxRetries, initialDelayMs, respectRetryAfter? }` | —                     | —                         | Opt-in retry of HTTP 429 only; see [Rate limits](#rate-limits).                                                                                                                                      |
+| `threadTs`        | `string`                                             | ✅ for `postToThread` | —                         | `postToThread` only. The parent message's `ts`, e.g. `"1712345678.000100"` — digits, a dot, digits. Sent as `thread_ts`. Not trimmed: surrounding whitespace is rejected with `NODE_CONFIG_INVALID`. |
+| `replyBroadcast`  | `boolean`                                            | —                     | Slack's default (`false`) | `postToThread` only. Sent as `reply_broadcast`: also show the reply in the channel, not just in the thread. Omitted from the request when not set.                                                   |
 
 ⚠️ At least one of `text` or `blocks` is required, for both actions.
 
@@ -185,9 +186,34 @@ with Slack's error code in the message, without a built-in hint.
 
 ### Rate limits
 
-HTTP 429 is surfaced immediately, with Slack's `Retry-After` value in the message. The node does not
-retry on its own in v1 — set `retry:` on the step (see the usage example above) to retry automatically.
+HTTP 429 is surfaced immediately, with Slack's `Retry-After` value in the message, unless you opt in:
+
+- **`rateLimitPolicy`** (node config) retries **only** HTTP 429 — nothing was posted — with exponential
+  backoff, using Slack's `Retry-After` unless `respectRetryAfter: false`. `maxRetries` is 1–10 and
+  `initialDelayMs` is at least 100.
+- **`retry:`** (step level) re-runs the whole call after any failure; see the warning below.
+
+```yaml
+config:
+  channel: '#alerts'
+  text: 'Deploy finished'
+  rateLimitPolicy:
+    maxRetries: 3
+    initialDelayMs: 1000
+```
 
 > **Retries can duplicate messages.** `retry:` re-runs the whole call after any failure, including a
 > timeout or 5xx where Slack may already have posted the message. It is safe for HTTP 429 (nothing was
 > posted); for other failures a retry can post the message twice.
+
+## Security
+
+- **Credential allow-lists (opt-in).** Set `COGNIPIPE_ALLOWED_ENV_VARS` (comma-separated names or `PREFIX*`) and
+  `COGNIPIPE_ALLOWED_HOSTS` (exact hosts or `*.example.com`) in the environment that runs `cognipipe`, and the
+  node refuses to read any other variable or send the bot token to any other host (`NODE_CONFIG_INVALID`). The
+  policy comes from the process environment, never from the workflow file. Unset means no restriction.
+- **No redirects.** The request is sent with `redirect: 'error'`, so the bot token is never forwarded to another
+  location.
+- **Unknown outcome.** When a post fails after the request was sent — timeout, dropped connection, HTTP 5xx, or an
+  unreadable response — the error carries `context.outcomeUnknown: true`: Slack may already have posted the
+  message. Check the channel before retrying.
