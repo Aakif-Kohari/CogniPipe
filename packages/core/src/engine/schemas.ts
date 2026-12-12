@@ -14,15 +14,13 @@ import { z } from 'zod';
  */
 export const RetryConfigSchema = z.object({
   attempts: z
-    .number()
-    .int()
-    .refine(val => Number.isInteger(val), 'Step retry attempts must be an integer')
+    .number({ error: 'Step retry attempts must be a number' })
+    .int({ error: 'Step retry attempts must be an integer' })
     .min(1, 'Step retry attempts must be at least 1 and at most 10')
     .max(10, 'Step retry attempts must be at least 1 and at most 10'),
   delayMs: z
-    .number()
-    .int()
-    .refine(val => Number.isInteger(val), 'Step retry delay must be an integer')
+    .number({ error: 'Step retry delay must be a number' })
+    .int({ error: 'Step retry delay must be an integer' })
     .min(0, 'Step retry delay must be at least 0'),
   backoff: z
     .enum(['linear', 'exponential'], 'Step retry backoff mode must be linear or exponential')
@@ -36,7 +34,7 @@ export const RetryConfigSchema = z.object({
  */
 export const StepConfigSchema = z.object({
   name: z
-    .string()
+    .string({ error: 'Step name must be a string' })
     .min(1, 'Step name must have at least 1 character')
     .regex(
       /^[a-z][a-z0-9-_]*$/,
@@ -45,12 +43,10 @@ export const StepConfigSchema = z.object({
   uses: z.string().min(1, 'Step "uses" field must be a non-empty package name'),
   config: z.record(z.string(), z.unknown()).default({}),
   dependsOn: z
-    .array(z.string())
-    .optional()
-    .refine(
-      deps => deps == null || deps.every(d => typeof d === 'string'),
-      'Step dependsOn must be an array of strings',
-    ),
+    .array(z.string({ error: 'Step dependsOn entries must be strings' }), {
+      error: 'Step dependsOn must be an array of strings',
+    })
+    .optional(),
   continueOnError: z.boolean().optional(),
   retry: RetryConfigSchema.optional(),
 });

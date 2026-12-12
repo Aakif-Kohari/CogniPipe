@@ -176,10 +176,11 @@ describe('WorkflowParser', () => {
       expect(mockReadFile).not.toHaveBeenCalled();
     });
 
-    it('throws with the file path in the message on ENOENT', async () => {
+    it('throws with the file path and a fix hint in the message on ENOENT', async () => {
       mockReadFile.mockRejectedValue(makeErrnoException('ENOENT'));
       const err = await expectParseErrorAsync(() => parser.parseFile('/path/to/missing.yaml'));
       expect(err.message).toContain('/path/to/missing.yaml');
+      expect(err.message).toContain('Check the path and try again');
     });
 
     it('wraps a generic fs error with the original error as .cause', async () => {
@@ -187,6 +188,7 @@ describe('WorkflowParser', () => {
       mockReadFile.mockRejectedValue(fsError);
       const err = await expectParseErrorAsync(() => parser.parseFile('/path/to/locked.yaml'));
       expect(err.cause).toBe(fsError);
+      expect(err.message).toContain('Check that it is a readable file and try again');
     });
 
     it('throws for empty content in an otherwise valid file', async () => {
