@@ -106,3 +106,18 @@ config (`url`, `method`), and the `log-result` step against the implemented
 `node-transform` config (`operation`, `inputPath`, `fields`). Both packages are
 still private and unpublished, so the workflow cannot run end to end until they
 can be resolved from the CLI (see [How to run](#how-to-run)).
+
+## Editor autocomplete
+
+Install the Red Hat YAML extension in VS Code (or another YAML language server
+that supports JSON Schema), then keep this comment at the top of your workflow:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Aakif-Kohari/CogniPipe/main/packages/core/schema/workflow.schema.json
+```
+
+The schema is generated from the same Zod definition used by the workflow
+validator. Your editor can therefore offer key completion, hover descriptions,
+and structural validation while you edit. Cross-step rules — unique step names
+and `dependsOn` references — are still checked by `cognipipe test`, because
+those rules depend on the contents of the whole workflow.

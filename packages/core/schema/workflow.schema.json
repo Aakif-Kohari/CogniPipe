@@ -1,0 +1,89 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Human-readable workflow name used in logs and error messages."
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "Workflow format version in semantic version form, for example 1.0.0."
+    },
+    "description": {
+      "description": "Optional explanation of what the workflow does.",
+      "type": "string"
+    },
+    "steps": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9-_]*$",
+            "description": "Unique step identifier. Use lowercase letters, numbers, hyphens, and underscores; the first character must be a letter."
+          },
+          "uses": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Fully qualified node package name to execute, such as @cognipipe/node-http."
+          },
+          "config": {
+            "default": {},
+            "description": "Node-specific configuration passed to the node. Omit this field when the node uses its defaults.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "dependsOn": {
+            "description": "Names of steps that must complete before this step can run. A successful result is not required when the dependency has continueOnError: true.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "continueOnError": {
+            "description": "When true, the workflow continues if this step fails. Defaults to false.",
+            "type": "boolean"
+          },
+          "retry": {
+            "description": "Optional retry policy applied when this step fails.",
+            "type": "object",
+            "properties": {
+              "attempts": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10,
+                "description": "Maximum number of executions for this step, including the initial execution. Must be between 1 and 10."
+              },
+              "delayMs": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Delay in milliseconds before each retry. Must be zero or greater."
+              },
+              "backoff": {
+                "description": "Retry delay strategy: linear uses a constant delay; exponential doubles the delay. Defaults to a constant delay when omitted.",
+                "type": "string",
+                "enum": ["linear", "exponential"]
+              }
+            },
+            "required": ["attempts", "delayMs"]
+          }
+        },
+        "required": ["name", "uses"]
+      },
+      "description": "Ordered list of workflow steps. Steps may declare dependsOn to enable dependency-aware execution."
+    }
+  },
+  "required": ["name", "version", "steps"],
+  "title": "CogniPipe workflow",
+  "description": "A CogniPipe workflow definition. Structural fields are validated by the workflow engine; cross-step references are checked by cognipipe test."
+}
