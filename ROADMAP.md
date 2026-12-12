@@ -24,8 +24,8 @@
 - [x] Retry logic with exponential backoff _(Shipped in `@cognipipe/core`)_
 - [x] Context variable interpolation _(Shipped in `@cognipipe/core`)_
 - [ ] First publish + npm Trusted Publisher setup for the five private node packages
-- [ ] Wire `RetryManager` into every AI / integration node's HTTP 429 handling
-- [ ] Opt-in credential-destination allow-listing (`tokenEnv` names / `baseUrl` hosts)
+- [x] Wire `RetryManager` into the AI and integration nodes' HTTP 429 handling — opt-in `rateLimitPolicy` on OpenAI, Anthropic, Slack and GitHub _(node-http has none)_
+- [x] Opt-in credential-destination allow-listing — `COGNIPIPE_ALLOWED_ENV_VARS` (`tokenEnv` / `apiKeyEnv` names) and `COGNIPIPE_ALLOWED_HOSTS` (`baseUrl` / `url` hosts)
 
 ## 🔮 Phase 2 — Developer Experience
 

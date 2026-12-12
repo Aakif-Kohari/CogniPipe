@@ -123,10 +123,12 @@ Rules for every AI provider node:
 
 1. Read the key with `process.env[config.apiKeyEnv]`. `apiKeyEnv` holds the **variable name**, never the key. Never accept a raw key in config.
 2. `config.provider` is a **logging label only**. Never branch on it; `baseUrl` is the routing discriminator.
-3. Enforce `totalTokens === inputTokens + outputTokens` in the node's own Zod schema.
+3. `totalTokens` must equal `inputTokens + outputTokens`. OpenAI returns it as `usage.total_tokens`; Anthropic does not return it, so the node must compute it. Assert the invariant in your node's tests, as the existing nodes do.
 4. Nodes that need a specific capability should check `config.capabilities` before the API call and throw `CogniPipeError(NODE_CONFIG_INVALID)` if it is absent (see `AiProviderConfig`). The two existing nodes do not gate on it yet.
 5. Return a fully populated `aiMeta`; if metadata is unavailable, throw `STEP_EXECUTION_FAILED` rather than returning `undefined` fields.
 6. In v1, `fallbackUsed` is `false` and `completionReason` is `'success'`.
+7. Before reading the key or sending a request, call `assertCredentialEnvAllowed(config.apiKeyEnv, …)` and `assertCredentialHostAllowed(baseUrl, …)` from `@cognipipe/sdk`. Both do nothing unless the operator set `COGNIPIPE_ALLOWED_ENV_VARS` / `COGNIPIPE_ALLOWED_HOSTS`.
+8. Retries on HTTP 429 are opt-in. Take a `rateLimitPolicy: RateLimitPolicySchema.optional()` config field, throw `RateLimitError` on a 429, and run the request through `RetryManager.execute()` only when the policy is set.
 
 ---
 
@@ -152,6 +154,7 @@ Rules:
 - **Never re-attach the original error as `.cause`.** `util.inspect()` prints the whole chain; `sanitizeCause()` returns a _new_ `Error`.
 - **Bound every echoed value.** Response bodies: 500 chars. Identifiers and rejected values: 80 chars. `defineConfig()` and `BaseNode.validateConfig()` already bound `context.received`.
 - **Never echo a credential-bearing URL.** Reject `user:pass@` in a `baseUrl` before the protocol check, without including the value in the message.
+- **Mark writes whose outcome you cannot know.** If a write (POST, PUT, PATCH, DELETE, a message, a comment) fails after the request was sent and no usable response came back, put `[OUTCOME_UNKNOWN_CONTEXT_KEY]: true` in the error's `context` (both exported by `@cognipipe/sdk`; `isOutcomeUnknown(err)` reads it). The engine copies it to `StepError` and to the `step:error` event, so an operator knows a re-run can repeat the write. Do not set it for an error the server clearly answered, or for a read.
 
 ---
 
