@@ -28,6 +28,8 @@ const nodeRuntimeGlobals = {
   setInterval: 'readonly',
   clearInterval: 'readonly',
   queueMicrotask: 'readonly',
+  URL: 'readonly',
+  URLSearchParams: 'readonly',
 };
 
 export default [

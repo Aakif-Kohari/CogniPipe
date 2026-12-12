@@ -12,10 +12,12 @@ Thank you for investing your time! All contributions are valued.
 4. [The 48-Hour Assignment Rule](#the-48-hour-assignment-rule)
 5. [Making a Contribution](#making-a-contribution)
 6. [Building a New Node](#building-a-new-node) ← most common contribution
-7. [Testing Requirements](#testing-requirements)
-8. [Commit & Branch Conventions](#commit--branch-conventions)
-9. [PR Process](#pr-process)
-10. [Code Style](#code-style)
+7. [AI Provider Nodes](#ai-provider-nodes)
+8. [Error Redaction & Credential Safety](#error-redaction--credential-safety)
+9. [Testing Requirements](#testing-requirements)
+10. [Commit & Branch Conventions](#commit--branch-conventions)
+11. [PR Process](#pr-process)
+12. [Code Style](#code-style)
 
 ---
 
@@ -101,6 +103,58 @@ nodes/node-myservice/
 - [ ] Zero real API calls in tests (mock everything)
 - [ ] `README.md` documents every config field
 - [ ] `__tests__/` has ≥ 80% coverage
+- [ ] Every echoed value follows [Error Redaction & Credential Safety](#error-redaction--credential-safety)
+
+---
+
+## AI Provider Nodes
+
+`node-openai` and `node-anthropic` are the two reference implementations. They look similar, which is exactly the trap: **do not copy one provider's schema or request-building code into another provider's node verbatim.** The differences below are real API differences.
+
+| Concern           | OpenAI                                            | Anthropic                                               |
+| ----------------- | ------------------------------------------------- | ------------------------------------------------------- |
+| Auth header       | `Authorization: Bearer <key>`                     | `x-api-key: <key>` **plus** `anthropic-version`         |
+| `max_tokens`      | Optional                                          | **Required** (the node defaults it to 1024)             |
+| `temperature`     | 0.0 – 2.0                                         | 0.0 – 1.0                                               |
+| `totalTokens`     | Returned by the API (`usage.total_tokens`)        | **Not returned** — compute `inputTokens + outputTokens` |
+| Token field names | `usage.prompt_tokens` / `usage.completion_tokens` | `usage.input_tokens` / `usage.output_tokens`            |
+
+Rules for every AI provider node:
+
+1. Read the key with `process.env[config.apiKeyEnv]`. `apiKeyEnv` holds the **variable name**, never the key. Never accept a raw key in config.
+2. `config.provider` is a **logging label only**. Never branch on it; `baseUrl` is the routing discriminator.
+3. `totalTokens` must equal `inputTokens + outputTokens`. OpenAI returns it as `usage.total_tokens`; Anthropic does not return it, so the node must compute it. Assert the invariant in your node's tests, as the existing nodes do.
+4. Nodes that need a specific capability should check `config.capabilities` before the API call and throw `CogniPipeError(NODE_CONFIG_INVALID)` if it is absent (see `AiProviderConfig`). The two existing nodes do not gate on it yet.
+5. Return a fully populated `aiMeta`; if metadata is unavailable, throw `STEP_EXECUTION_FAILED` rather than returning `undefined` fields.
+6. In v1, `fallbackUsed` is `false` and `completionReason` is `'success'`.
+7. Before reading the key or sending a request, call `assertCredentialEnvAllowed(config.apiKeyEnv, …)` and `assertCredentialHostAllowed(baseUrl, …)` from `@cognipipe/sdk`. Both do nothing unless the operator set `COGNIPIPE_ALLOWED_ENV_VARS` / `COGNIPIPE_ALLOWED_HOSTS`.
+8. Retries on HTTP 429 are opt-in. Take a `rateLimitPolicy: RateLimitPolicySchema.optional()` config field, throw `RateLimitError` on a 429, and run the request through `RetryManager.execute()` only when the policy is set.
+
+---
+
+## Error Redaction & Credential Safety
+
+A workflow file is untrusted input, and `cognipipe run` prints `err.context` in full. Anything you put in an error message, in `context`, or in `.cause` can end up in a terminal or CI log. Use the shared helpers; do not write your own truncation or redaction:
+
+```typescript
+import { boundedErrorText, sanitizeCause, excerpt } from '@cognipipe/sdk';
+```
+
+| Helper                            | Use it for                                                         |
+| --------------------------------- | ------------------------------------------------------------------ |
+| `boundedErrorText(text, secrets)` | Any response body or network error text before it enters a message |
+| `sanitizeCause(err, secrets)`     | The value you attach as `CogniPipeError.cause`                     |
+| `excerpt(value, maxChars)`        | A single echoed identifier (header name, path, placeholder)        |
+| `redactSecrets(text, secrets)`    | Removing known secret literals without bounding length             |
+| `describeReceived(value)`         | Reducing a rejected value for `context.received`                   |
+
+Rules:
+
+- **Redact before you truncate.** Truncating first can cut a token in half; the surviving prefix escapes redaction.
+- **Never re-attach the original error as `.cause`.** `util.inspect()` prints the whole chain; `sanitizeCause()` returns a _new_ `Error`.
+- **Bound every echoed value.** Response bodies: 500 chars. Identifiers and rejected values: 80 chars. `defineConfig()` and `BaseNode.validateConfig()` already bound `context.received`.
+- **Never echo a credential-bearing URL.** Reject `user:pass@` in a `baseUrl` before the protocol check, without including the value in the message.
+- **Mark writes whose outcome you cannot know.** If a write (POST, PUT, PATCH, DELETE, a message, a comment) fails after the request was sent and no usable response came back, put `[OUTCOME_UNKNOWN_CONTEXT_KEY]: true` in the error's `context` (both exported by `@cognipipe/sdk`; `isOutcomeUnknown(err)` reads it). The engine copies it to `StepError` and to the `step:error` event, so an operator knows a re-run can repeat the write. Do not set it for an error the server clearly answered, or for a read.
 
 ---
 

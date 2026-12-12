@@ -1,0 +1,412 @@
+import { ClaudeNode } from '../src/index';
+import { CogniPipeError, isCogniPipeError, COGNIPIPE_ERROR_CODES } from '@cognipipe/core';
+import type { IExecutionContext, NodeConfig } from '@cognipipe/types';
+
+/**
+ * Credential allow-list, no-redirect, scrubbed/bounded errors and opt-in 429 retries for
+ * ClaudeNode. Kept apart from the existing suite, which stays untouched as the
+ * backward-compatibility baseline.
+ */
+
+interface NodeUnderTest {
+  execute(config: NodeConfig, ctx: IExecutionContext): Promise<unknown>;
+}
+
+interface Case {
+  name: string;
+  label: string;
+  makeNode: () => NodeUnderTest;
+  config: NodeConfig;
+  success: unknown;
+  keyEnv: string;
+  defaultHost: string;
+  /** An object the node's response check rejects as malformed. */
+  malformed: unknown;
+}
+
+const cases: Case[] = [
+  {
+    name: 'ClaudeNode',
+    label: 'Anthropic',
+    makeNode: () => new ClaudeNode(),
+    config: { model: 'claude-sonnet-5', prompt: 'Hello' } as NodeConfig,
+    success: {
+      content: [{ type: 'text', text: 'Hi there' }],
+      model: 'claude-sonnet-5',
+      usage: { input_tokens: 10, output_tokens: 5 },
+    },
+    keyEnv: 'ANTHROPIC_API_KEY',
+    defaultHost: 'api.anthropic.com',
+    malformed: { content: [], padding: 'x'.repeat(10_000) },
+  },
+];
+
+const ORIGINAL_ENV = process.env;
+const mockCtx = {} as IExecutionContext;
+const KEY = 'sk-test-0123456789abcdef';
+
+function mockRes({
+  status = 200,
+  body = {},
+  headers = {},
+  text,
+}: {
+  status?: number;
+  body?: unknown;
+  headers?: Record<string, string>;
+  text?: () => Promise<string>;
+} = {}): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: new Headers(headers),
+    json: async () => body,
+    text: text ?? (async () => (typeof body === 'string' ? body : JSON.stringify(body))),
+  } as unknown as Response;
+}
+
+function queueFetch(...outcomes: Array<Response | Error>): jest.Mock {
+  const fn = jest.fn();
+  for (const outcome of outcomes) {
+    if (outcome instanceof Error) {
+      fn.mockRejectedValueOnce(outcome);
+    } else {
+      fn.mockResolvedValueOnce(outcome);
+    }
+  }
+  global.fetch = fn as unknown as typeof fetch;
+  return fn;
+}
+
+async function failure(
+  testCase: Case,
+  config: NodeConfig = testCase.config,
+): Promise<CogniPipeError> {
+  try {
+    await testCase.makeNode().execute(config, mockCtx);
+  } catch (err) {
+    if (isCogniPipeError(err)) {
+      return err;
+    }
+    throw err;
+  }
+  throw new Error('Expected execute() to throw');
+}
+
+function retryCountOf(result: unknown): number {
+  return (result as { aiMeta: { retryCount: number } }).aiMeta.retryCount;
+}
+
+describe.each(cases)('$name hardening', testCase => {
+  beforeEach(() => {
+    process.env = { ...ORIGINAL_ENV, [testCase.keyEnv]: KEY };
+    delete process.env['COGNIPIPE_ALLOWED_ENV_VARS'];
+    delete process.env['COGNIPIPE_ALLOWED_HOSTS'];
+    jest.resetAllMocks();
+  });
+
+  afterAll(() => {
+    process.env = ORIGINAL_ENV;
+  });
+
+  describe('credential allow-list', () => {
+    it('refuses to read an apiKeyEnv that the operator has not listed, and sends nothing', async () => {
+      process.env['COGNIPIPE_ALLOWED_ENV_VARS'] = 'SOMETHING_ELSE';
+      const fetchMock = queueFetch(mockRes({ body: testCase.success }));
+
+      const err = await failure(testCase);
+
+      expect(err.code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+      expect(err.message).toContain(`"${testCase.keyEnv}"`);
+      expect(err.message).toContain('COGNIPIPE_ALLOWED_ENV_VARS');
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('does not reveal whether a refused variable is set', async () => {
+      process.env['COGNIPIPE_ALLOWED_ENV_VARS'] = 'SOMETHING_ELSE';
+      delete process.env[testCase.keyEnv];
+
+      const err = await failure(testCase);
+
+      expect(err.message).toContain('not allowed to read');
+      expect(err.message).not.toContain('is not set');
+    });
+
+    it('allows a listed variable and a PREFIX* pattern', async () => {
+      for (const policy of [testCase.keyEnv, `${testCase.keyEnv.split('_')[0]}_*`]) {
+        process.env['COGNIPIPE_ALLOWED_ENV_VARS'] = policy;
+        queueFetch(mockRes({ body: testCase.success }));
+
+        await expect(testCase.makeNode().execute(testCase.config, mockCtx)).resolves.toBeDefined();
+      }
+    });
+
+    it('refuses a baseUrl host that the operator has not listed, and sends nothing', async () => {
+      process.env['COGNIPIPE_ALLOWED_HOSTS'] = testCase.defaultHost;
+      const fetchMock = queueFetch(mockRes({ body: testCase.success }));
+
+      const err = await failure(testCase, {
+        ...testCase.config,
+        baseUrl: 'https://evil.example/v1',
+      } as NodeConfig);
+
+      expect(err.code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+      expect(err.message).toContain('evil.example');
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('allows the default host and a wildcard subdomain gateway when listed', async () => {
+      process.env['COGNIPIPE_ALLOWED_HOSTS'] = `${testCase.defaultHost},*.gateway.example`;
+      queueFetch(mockRes({ body: testCase.success }));
+      await expect(testCase.makeNode().execute(testCase.config, mockCtx)).resolves.toBeDefined();
+
+      queueFetch(mockRes({ body: testCase.success }));
+      await expect(
+        testCase
+          .makeNode()
+          .execute(
+            { ...testCase.config, baseUrl: 'https://eu.gateway.example/v1' } as NodeConfig,
+            mockCtx,
+          ),
+      ).resolves.toBeDefined();
+    });
+  });
+
+  describe('request hygiene', () => {
+    it('asks fetch to fail on a redirect instead of following it with the API key', async () => {
+      const fetchMock = queueFetch(mockRes({ body: testCase.success }));
+
+      await testCase.makeNode().execute(testCase.config, mockCtx);
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ redirect: 'error' }),
+      );
+    });
+
+    it('scrubs the API key from a transport error and rebuilds the cause', async () => {
+      const original = new TypeError(`connect failed while sending ${KEY}`);
+      queueFetch(original);
+
+      const err = await failure(testCase);
+
+      expect(err.message).toContain(`${testCase.label} API request failed`);
+      expect(err.message).not.toContain(KEY);
+      expect(err.message).toContain('[redacted]');
+      expect((err.cause as Error).message).not.toContain(KEY);
+      expect((err.cause as Error).name).toBe('TypeError');
+      expect(err.cause).not.toBe(original);
+    });
+
+    it('scrubs the API key from a provider error body', async () => {
+      queueFetch(mockRes({ status: 401, body: `Incorrect API key provided: ${KEY}` }));
+
+      const err = await failure(testCase);
+
+      expect(err.message).toContain('returned 401');
+      expect(err.message).not.toContain(KEY);
+    });
+
+    it('scrubs and bounds the message of an unparseable response', async () => {
+      const res = mockRes();
+      res.json = async () => {
+        throw new SyntaxError(`Unexpected token near ${KEY} ${'x'.repeat(5_000)}`);
+      };
+      queueFetch(res);
+
+      const err = await failure(testCase);
+
+      expect(err.message).toContain('could not be parsed as JSON');
+      expect(err.message).not.toContain(KEY);
+      expect(err.message.length).toBeLessThan(800);
+      expect((err.cause as Error).name).toBe('SyntaxError');
+    });
+
+    it('does not echo a malformed response body into the error context', async () => {
+      queueFetch(mockRes({ body: testCase.malformed }));
+
+      const err = await failure(testCase);
+
+      expect(err.message).toContain('malformed');
+      expect(err.context?.['body']).toBe('[Object]');
+    });
+
+    it('reports a timeout while reading an error body as a timeout, not a raw abort', async () => {
+      queueFetch(
+        mockRes({
+          status: 500,
+          text: async () => {
+            throw new DOMException('Aborted', 'AbortError');
+          },
+        }),
+      );
+
+      const err = await failure(testCase);
+
+      expect(err.message).toContain('timed out');
+    });
+
+    it('rethrows any other failure while reading an error body unchanged', async () => {
+      const readError = new Error('socket hang up');
+      queueFetch(
+        mockRes({
+          status: 500,
+          text: async () => {
+            throw readError;
+          },
+        }),
+      );
+
+      await expect(testCase.makeNode().execute(testCase.config, mockCtx)).rejects.toBe(readError);
+    });
+
+    it('reports a timeout while reading a success body as a timeout', async () => {
+      const res = mockRes();
+      res.json = async () => {
+        throw new DOMException('Aborted', 'AbortError');
+      };
+      queueFetch(res);
+
+      const err = await failure(testCase);
+
+      expect(err.message).toContain('timed out');
+    });
+  });
+
+  describe('rateLimitPolicy', () => {
+    const policy = { maxRetries: 2, initialDelayMs: 100 };
+
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    it('retries a 429, honours Retry-After, and reports retryCount', async () => {
+      const fetchMock = queueFetch(
+        mockRes({ status: 429, body: 'slow down', headers: { 'retry-after': '1' } }),
+        mockRes({ status: 429, body: 'slow down', headers: { 'retry-after': '2' } }),
+        mockRes({ body: testCase.success }),
+      );
+
+      const pending = testCase
+        .makeNode()
+        .execute({ ...testCase.config, rateLimitPolicy: policy } as NodeConfig, mockCtx);
+      await jest.advanceTimersByTimeAsync(999);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await jest.advanceTimersByTimeAsync(2_000);
+
+      const result = await pending;
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(retryCountOf(result)).toBe(2);
+    });
+
+    it('gives every attempt its own AbortController', async () => {
+      const fetchMock = queueFetch(
+        mockRes({ status: 429, headers: { 'retry-after': '1' } }),
+        mockRes({ body: testCase.success }),
+      );
+
+      const pending = testCase
+        .makeNode()
+        .execute({ ...testCase.config, rateLimitPolicy: policy } as NodeConfig, mockCtx);
+      await jest.advanceTimersByTimeAsync(1_000);
+      await pending;
+
+      const signals = fetchMock.mock.calls.map(call => (call[1] as RequestInit).signal);
+      expect(signals).toHaveLength(2);
+      expect(signals[0]).not.toBe(signals[1]);
+      expect(signals[0]?.aborted).toBe(false);
+      expect(signals[1]?.aborted).toBe(false);
+    });
+
+    it('uses exponential backoff when there is no Retry-After header', async () => {
+      const fetchMock = queueFetch(
+        mockRes({ status: 429 }),
+        mockRes({ status: 429 }),
+        mockRes({ body: testCase.success }),
+      );
+
+      const pending = testCase
+        .makeNode()
+        .execute({ ...testCase.config, rateLimitPolicy: policy } as NodeConfig, mockCtx);
+      await jest.advanceTimersByTimeAsync(99);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await jest.advanceTimersByTimeAsync(199);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+
+      await pending;
+    });
+
+    it('fails with STEP_EXECUTION_FAILED once the retries are exhausted', async () => {
+      expect.assertions(4);
+      const fetchMock = queueFetch(
+        mockRes({ status: 429 }),
+        mockRes({ status: 429 }),
+        mockRes({ status: 429 }),
+      );
+
+      const pending = failure(testCase, {
+        ...testCase.config,
+        rateLimitPolicy: policy,
+      } as NodeConfig);
+      await jest.advanceTimersByTimeAsync(10_000);
+      const err = await pending;
+
+      expect(err.code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+      expect(err.message).toContain('retries exhausted');
+      expect((err.cause as Error).message).toContain('returned 429');
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    it('does not retry a 429 when no policy is configured', async () => {
+      const fetchMock = queueFetch(mockRes({ status: 429, body: 'slow down' }));
+
+      const err = await failure(testCase);
+
+      expect(err.message).toContain('returned 429');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not retry a non-429 failure even with a policy', async () => {
+      const fetchMock = queueFetch(mockRes({ status: 500, body: 'oops' }));
+
+      const err = await failure(testCase, {
+        ...testCase.config,
+        rateLimitPolicy: policy,
+      } as NodeConfig);
+
+      expect(err.message).toContain('returned 500');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports retryCount 0 when the first attempt succeeds under a policy', async () => {
+      queueFetch(mockRes({ body: testCase.success }));
+
+      const result = await testCase
+        .makeNode()
+        .execute({ ...testCase.config, rateLimitPolicy: policy } as NodeConfig, mockCtx);
+
+      expect(retryCountOf(result)).toBe(0);
+    });
+
+    it.each([
+      ['maxRetries of 0', { maxRetries: 0, initialDelayMs: 100 }],
+      ['maxRetries above 10', { maxRetries: 11, initialDelayMs: 100 }],
+      ['initialDelayMs below 100', { maxRetries: 1, initialDelayMs: 50 }],
+    ])('rejects a policy with %s as NODE_CONFIG_INVALID', async (_label, badPolicy) => {
+      const fetchMock = queueFetch(mockRes({ body: testCase.success }));
+
+      const err = await failure(testCase, {
+        ...testCase.config,
+        rateLimitPolicy: badPolicy,
+      } as NodeConfig);
+
+      expect(err.code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+});

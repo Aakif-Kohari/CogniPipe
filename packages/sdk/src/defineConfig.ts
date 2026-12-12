@@ -10,7 +10,7 @@
  * rather than raw ZodError instances.
  */
 
-import { CogniPipeError, COGNIPIPE_ERROR_CODES } from '@cognipipe/core';
+import { CogniPipeError, COGNIPIPE_ERROR_CODES, describeReceived } from '@cognipipe/core';
 import type { ZodType } from 'zod';
 
 /**
@@ -25,8 +25,10 @@ export interface ConfigDefinition<T> {
    * @param raw - The raw config object from the workflow step (NodeConfig = Record<string, unknown>).
    * @returns The validated, fully-typed result.
    * @throws {CogniPipeError} NODE_CONFIG_INVALID if validation fails.
-   *   Error message identifies the first failing field and received value,
-   *   using the same path format as WorkflowValidator.
+   *   Error message identifies the first failing field, using the same path format
+   *   as WorkflowValidator. `context.received` holds a bounded description of the
+   *   rejected value — never the raw value itself — so a config carrying a secret
+   *   or a large piped-in blob cannot be dumped into logs by the CLI's error printer.
    */
   parse(raw: unknown): T;
   /**
@@ -94,7 +96,7 @@ export function defineConfig<T>(schema: ZodType<T>): ConfigDefinition<T> {
         // Zod's issue.received is only populated for invalid_type issues. Traverse
         // raw using the issue path to reliably recover the actual received value
         // for every issue kind — mirrors BaseNode.validateConfig()/WorkflowValidator.
-        const receivedValue = issue.path.reduce<unknown>(
+        const rawReceived = issue.path.reduce<unknown>(
           (acc, seg) =>
             acc != null && typeof acc === 'object'
               ? (acc as Record<string | number, unknown>)[seg as string | number]
@@ -102,11 +104,13 @@ export function defineConfig<T>(schema: ZodType<T>): ConfigDefinition<T> {
           raw,
         );
 
-        // Deviates slightly from the issue's literal template: context.path stays the
-        // raw formatted path string (empty string for root-level failures), while the
-        // "(root)" label is used only in the human-readable message. This keeps
-        // context.path machine-parseable/consistent for any future programmatic
-        // consumer, rather than conflating it with the display string.
+        // Bound the echoed value once, here, so no node needs its own parseConfig()
+        // wrapper to avoid leaking a credential-bearing URL or a large input blob.
+        const receivedValue = describeReceived(rawReceived);
+
+        // context.path stays the raw formatted path string (empty string for
+        // root-level failures); the "(root)" label is display-only. This keeps
+        // context.path machine-parseable for programmatic consumers.
         const pathLabel = path.length > 0 ? `"${path}"` : '"(root)"';
 
         throw new CogniPipeError(

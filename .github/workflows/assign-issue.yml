@@ -116,13 +116,34 @@ jobs:
             const issueNum   = context.issue.number;
             const assignedAt = new Date().toISOString();
 
-            // 1. Assign the user
-            await github.rest.issues.addAssignees({
+            // 1. Assign the user. The API silently drops assignees it cannot assign,
+            //    so check the response instead of assuming success.
+            const { data: assigned } = await github.rest.issues.addAssignees({
               owner: context.repo.owner,
               repo:  context.repo.repo,
               issue_number: issueNum,
               assignees: [commenter],
             });
+
+            const wasAssigned = (assigned.assignees || []).some(
+              a => a.login.toLowerCase() === commenter.toLowerCase()
+            );
+            if (!wasAssigned) {
+              console.log(`GitHub did not assign @${commenter} — posting fallback.`);
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo:  context.repo.repo,
+                issue_number: issueNum,
+                body: [
+                  `👋 Hey @${commenter} — thanks for picking this up!`,
+                  ``,
+                  `GitHub did not let me assign you automatically (this happens for contributors who are not yet collaborators). **A maintainer will assign you manually** — you can start working now.`,
+                  ``,
+                  `> *This message was sent automatically by CogniPipeBot.*`,
+                ].join(`\n`),
+              });
+              return;
+            }
 
             // 2. Add the 'assigned' label (create it first if missing)
             try {

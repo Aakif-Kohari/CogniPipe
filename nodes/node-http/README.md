@@ -104,11 +104,35 @@ config:
 **Default:** `30000`
 
 Request timeout in milliseconds. Must be between 100 and 30,000.
+The timeout is one budget shared across every redirect hop, not per hop.
 
 ```yaml
 config:
   timeout: 10000
 ```
+
+## Redirects
+
+`node-http` resolves redirects itself (`redirect: 'manual'`) so every hop can be checked before a credential or a request body is forwarded to it. `fetch`'s default unconditional following is **not** used.
+
+| Rule                       | Behaviour                                                                                                                                |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Hop limit                  | At most **5** redirects. The 6th fails with `STEP_EXECUTION_FAILED`.                                                                     |
+| Protocol downgrade         | An `https:` → `http:` hop is **refused**; the request is never sent in cleartext.                                                        |
+| Non-http(s) protocol       | A hop to `ftp:`, `file:`, `data:`, … is **refused**.                                                                                     |
+| Cross-origin credentials   | `Authorization`, `Cookie`, `Proxy-Authorization` and `X-Api-Key` are dropped as soon as a hop leaves the origin of the configured `url`. |
+| `303`                      | Becomes `GET`, body dropped (RFC 9110).                                                                                                  |
+| `301` / `302`              | An unsafe method becomes `GET`, body dropped. `GET` is preserved.                                                                        |
+| `307` / `308`              | Method and body preserved.                                                                                                               |
+| Missing / invalid Location | Fails with `STEP_EXECUTION_FAILED`.                                                                                                      |
+
+Cross-origin **https** redirects are still followed — only the credential headers are removed. If a second origin genuinely needs credentials, add an explicit second step targeting it. A `307` or `308` also replays the request body to the new origin, so do not send a secret in the body to a URL that could redirect elsewhere; restrict destinations with the host allow-list below.
+
+## Host allow-list (opt-in)
+
+Set `COGNIPIPE_ALLOWED_HOSTS` to a comma-separated list of hosts in the environment that runs `cognipipe`, and the node refuses to send a request, or to follow a redirect, to any host that is not on it. A leading `*.` (for example `*.example.com`) matches subdomains only, not the bare domain. The policy comes from the process environment, never from the workflow file, so an untrusted workflow cannot widen it. Unset or blank means no restriction, which is the behaviour before this option existed.
+
+A `url` outside the list fails with `NODE_CONFIG_INVALID` before anything is sent. A redirect outside the list fails with `STEP_EXECUTION_FAILED`.
 
 ## Output
 
@@ -164,9 +188,15 @@ steps:
 
 All execution errors include the target URL and method in the error context for debugging.
 
+A `POST`, `PUT`, `PATCH` or `DELETE` that fails **after the request was sent** (timeout, dropped connection, a response whose body cannot be read) carries `context.outcomeUnknown: true`: the server may have acted even though no usable response arrived. Check the target before re-running the step, or the retry may repeat the write. `GET` is never flagged, and neither is a refused redirect (the server did answer).
+
+Error text is bounded and redacted: before a network error message reaches the error message or `.cause`, the values of your credential headers (`Authorization`, `Cookie`, `Proxy-Authorization`, `X-Api-Key`, including the bare token after a scheme such as `Bearer`) are replaced with `[redacted]`, then the text is cut to 500 characters. The `.cause` is a fresh `Error`; the original is never re-attached.
+
 ## Notes
 
 - **No external dependencies:** Uses Node.js 22's built-in `fetch`.
 - **Timeout safety:** Uses `AbortController` to cancel hung requests.
 - **Content-type aware:** Automatically parses JSON responses based on Content-Type header.
 - **Headers safety:** GET and DELETE requests never include a body, even if configured.
+- **Redirect safety:** https downgrades are refused and credential headers never leave the configured origin — see [Redirects](#redirects).
+- **Destination control:** `COGNIPIPE_ALLOWED_HOSTS` limits which hosts a request or redirect may reach — see [Host allow-list](#host-allow-list-opt-in).

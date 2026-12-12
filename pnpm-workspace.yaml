@@ -7,11 +7,7 @@ allowBuilds:
   '@parcel/watcher': true
   'unrs-resolver': true
 
-minimumReleaseAgeExclude:
-  - '@turbo/darwin-64@2.11.5'
-  - '@turbo/darwin-arm64@2.11.5'
-  - '@turbo/linux-64@2.11.5'
-  - '@turbo/linux-arm64@2.11.5'
-  - '@turbo/windows-64@2.11.5'
-  - '@turbo/windows-arm64@2.11.5'
-  - turbo@2.11.5
+# minimumReleaseAgeExclude is intentionally absent. It is a temporary escape hatch for
+# a version published more recently than the configured minimum release age. Add an
+# entry only while a specific bump is blocked, and remove it in the same PR that moves
+# past that version — stale entries for superseded versions otherwise accumulate.

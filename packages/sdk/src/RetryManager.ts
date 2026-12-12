@@ -21,6 +21,41 @@ export interface RateLimitAwareError extends Error {
   retryAfterHeader?: string;
 }
 
+/**
+ * Error a node throws from inside a {@link RetryManager.execute} callback when the provider
+ * answers HTTP 429. It carries the two fields RetryManager reads: `status` and the raw
+ * `Retry-After` header value.
+ *
+ * @example
+ * ```typescript
+ * if (response.status === 429) {
+ *   throw new RateLimitError('Rate limited.', response.headers.get('retry-after'));
+ * }
+ * ```
+ */
+export class RateLimitError extends Error implements RateLimitAwareError {
+  /** Always 429 — the marker RetryManager keys on. */
+  readonly status = 429;
+  /**
+   * The raw `Retry-After` header value, when the provider sent one. `declare` keeps the property
+   * truly absent (not an own `undefined`) when there is no header, however the class fields are
+   * compiled.
+   */
+  declare readonly retryAfterHeader?: string;
+
+  /**
+   * @param message - Human-readable, already redacted and bounded message.
+   * @param retryAfterHeader - The raw `Retry-After` header value, or `null`/`undefined` if absent.
+   */
+  constructor(message: string, retryAfterHeader?: string | null) {
+    super(message);
+    this.name = 'RateLimitError';
+    if (typeof retryAfterHeader === 'string' && retryAfterHeader.length > 0) {
+      this.retryAfterHeader = retryAfterHeader;
+    }
+  }
+}
+
 // delay-seconds per RFC 9110 §10.2.3: one or more digits, no sign, no fraction.
 const DELAY_SECONDS_PATTERN = /^\d+$/;
 

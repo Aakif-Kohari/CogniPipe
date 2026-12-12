@@ -178,6 +178,9 @@ export class WorkflowScheduler {
    * @throws {CogniPipeError} SCHEDULE_INVALID if the expression is malformed, the
    *   id is already in use, an unsupported `timezone` or `overlap` value is passed,
    *   or the schedule can never fire. Nothing is armed when this throws.
+   * @throws {CogniPipeError} NODE_NOT_REGISTERED if a step's `uses` is not registered in
+   *   the executor's registry, or CIRCULAR_DEPENDENCY if `dependsOn` has a cycle — both
+   *   are checked now, so register every node BEFORE calling `schedule()`.
    *
    * @example
    * ```typescript
@@ -222,6 +225,10 @@ export class WorkflowScheduler {
         { code: COGNIPIPE_ERROR_CODES.SCHEDULE_INVALID, context: { jobId: explicitId } },
       );
     }
+
+    // Fail now, not at the first fire: an unregistered node type or a cyclic dependsOn
+    // would otherwise only surface hours or days after the job was armed.
+    this.#executor.assertRunnable(config);
 
     const first = nextCronRun(parsed, new Date(), timezone);
     if (first === undefined) {

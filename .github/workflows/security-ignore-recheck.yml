@@ -1,0 +1,49 @@
+# .github/workflows/security-ignore-recheck.yml
+name: '🔔 Security Ignore Re-check'
+
+on:
+  schedule:
+    - cron: '0 4 1 * *' # 1st of every month, 04:00 UTC
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+jobs:
+  remind:
+    name: Open a reminder issue if none is open
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create reminder issue
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const title = 'chore(security): re-check ignored transitive vulnerability alerts';
+
+            const { data: open } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              per_page: 100,
+            });
+            if (open.some(issue => !issue.pull_request && issue.title === title)) {
+              console.log('A reminder issue is already open — nothing to do.');
+              return;
+            }
+
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title,
+              labels: ['dependencies'],
+              body: [
+                'Monthly reminder: some transitive alerts (for example `deepmerge`, `minimatch` via the jest / typescript-estree chains) cannot be fixed until upstream ships a patch.',
+                '',
+                '- [ ] Run `pnpm audit` and review the Dependabot alerts tab.',
+                '- [ ] If an ignore list exists (e.g. `osv-scanner.toml`), check every entry\'s expiry date and whether upstream has now released a fix.',
+                '- [ ] Remove ignores that are no longer needed; extend the rest with a new expiry and a reason.',
+                '- [ ] Close this issue (a new one opens next month).',
+                '',
+                '> Opened automatically by `.github/workflows/security-ignore-recheck.yml`.',
+              ].join('\n'),
+            });

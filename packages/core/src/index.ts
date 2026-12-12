@@ -14,11 +14,15 @@
  * import { WorkflowExecutor } from '@cognipipe/core';
  * import { detectCycles } from '@cognipipe/core';
  * import { WorkflowScheduler, parseCron, nextCronRun } from '@cognipipe/core';
+ * import { boundedErrorText, describeReceived, sanitizeCause } from '@cognipipe/core';
  * ```
  *
  * Modules re-exported here:
  * - `errors/CogniPipeError`  — {@link CogniPipeError}, {@link CogniPipeErrorOptions}, {@link isCogniPipeError}
  * - `errors/errorCodes`      — {@link COGNIPIPE_ERROR_CODES}, {@link CogniPipeErrorCode}
+ * - `errors/redaction`       — {@link excerpt}, {@link redactSecrets}, {@link boundedErrorText},
+ *   {@link describeReceived}, {@link sanitizeCause}, {@link MAX_RECEIVED_STRING_CHARS}, {@link MAX_ERROR_TEXT_CHARS}
+ * - `errors/outcomeUnknown` — {@link isOutcomeUnknown}, {@link OUTCOME_UNKNOWN_CONTEXT_KEY}
  * - `engine/WorkflowValidator` — {@link WorkflowValidator}
  * - `engine/schemas`         — {@link WorkflowConfigSchema}, {@link StepConfigSchema}, {@link RetryConfigSchema}
  * - `engine/WorkflowParser`  — {@link WorkflowParser}, {@link SUPPORTED_EXTENSIONS}, {@link SupportedExtension}
@@ -34,6 +38,16 @@ export { CogniPipeError, isCogniPipeError } from './errors/CogniPipeError.js';
 export type { CogniPipeErrorOptions } from './errors/CogniPipeError.js';
 export { COGNIPIPE_ERROR_CODES } from './errors/errorCodes.js';
 export type { CogniPipeErrorCode } from './errors/errorCodes.js';
+export {
+  MAX_RECEIVED_STRING_CHARS,
+  MAX_ERROR_TEXT_CHARS,
+  excerpt,
+  redactSecrets,
+  boundedErrorText,
+  describeReceived,
+  sanitizeCause,
+} from './errors/redaction.js';
+export { OUTCOME_UNKNOWN_CONTEXT_KEY, isOutcomeUnknown } from './errors/outcomeUnknown.js';
 export { WorkflowValidator } from './engine/WorkflowValidator.js';
 export { WorkflowConfigSchema, StepConfigSchema, RetryConfigSchema } from './engine/schemas.js';
 export { ExecutionContext } from './engine/ExecutionContext.js';
