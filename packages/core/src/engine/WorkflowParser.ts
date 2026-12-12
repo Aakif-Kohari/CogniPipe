@@ -99,14 +99,14 @@ export class WorkflowParser {
       // false for Node.js SystemErrors thrown by `fs/promises`.
       const code = (err as { code?: string } | null)?.code;
 
-    if (code === 'ENOENT') {
-      throw new CogniPipeError(
-        `Workflow file not found: "${filePath}".`,
-        { code: COGNIPIPE_ERROR_CODES.WORKFLOW_PARSE_ERROR, cause: err as Error },
-      );
-    }
+      if (code === 'ENOENT') {
+        throw new CogniPipeError(`Workflow file not found: "${filePath}".`, {
+          code: COGNIPIPE_ERROR_CODES.WORKFLOW_PARSE_ERROR,
+          cause: err as Error,
+        });
+      }
 
-    throw new CogniPipeError(`Failed to read workflow file "${filePath}".`, {
+      throw new CogniPipeError(`Failed to read workflow file "${filePath}".`, {
         code: COGNIPIPE_ERROR_CODES.WORKFLOW_PARSE_ERROR,
         cause: err as Error,
       });
