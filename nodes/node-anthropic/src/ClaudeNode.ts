@@ -1,7 +1,22 @@
-import { BaseNode, CogniNode, defineConfig } from '@cognipipe/sdk';
+import {
+  BaseNode,
+  CogniNode,
+  RateLimitError,
+  RateLimitPolicySchema,
+  RetryManager,
+  assertCredentialEnvAllowed,
+  assertCredentialHostAllowed,
+  defineConfig,
+} from '@cognipipe/sdk';
 import type { IExecutionContext, NodeConfig } from '@cognipipe/types';
 import type { AiProviderConfig, AiNodeOutput } from '@cognipipe/types';
-import { CogniPipeError, COGNIPIPE_ERROR_CODES } from '@cognipipe/core';
+import {
+  CogniPipeError,
+  COGNIPIPE_ERROR_CODES,
+  boundedErrorText,
+  describeReceived,
+  sanitizeCause,
+} from '@cognipipe/core';
 import { URL } from 'node:url';
 import { z } from 'zod';
 
@@ -41,7 +56,13 @@ const ClaudeConfigSchema = z.object({
   // Anthropic's valid range is 0–1, NOT OpenAI's 0–2.
   temperature: z.number().min(0).max(1).optional(),
   /** Chat-specific: the prompt sent to the model. */
-  prompt: z.string().min(1, 'prompt must be a non-empty string'),
+  prompt: z
+    .string()
+    .min(
+      1,
+      'prompt must be a non-empty string',
+    ) /** Opt-in: retry HTTP 429 responses with backoff. Omit to fail on the first 429. */,
+  rateLimitPolicy: RateLimitPolicySchema.optional(),
 });
 
 /** Runtime-validated config parser. */
@@ -63,16 +84,6 @@ export interface ClaudeNodeConfig extends AiProviderConfig {
 const DEFAULT_BASE_URL = 'https://api.anthropic.com/v1';
 const ANTHROPIC_API_VERSION = '2023-06-01';
 const DEFAULT_TIMEOUT_MS = 30_000;
-
-/** Maximum characters of a provider error body echoed into an error message. */
-const MAX_ERROR_BODY_CHARS = 500;
-
-/** Keeps provider error bodies from flooding logs; bounds message size only. */
-function truncateErrorBody(body: string): string {
-  return body.length > MAX_ERROR_BODY_CHARS
-    ? `${body.slice(0, MAX_ERROR_BODY_CHARS)}… [truncated, ${body.length - MAX_ERROR_BODY_CHARS} more characters]`
-    : body;
-}
 
 /** Joins baseUrl + endpoint without double slashes and without mangling query strings. */
 function buildEndpointUrl(baseUrl: string, endpoint: string): string {
@@ -122,6 +133,9 @@ export class ClaudeNode extends BaseNode {
   async execute(config: NodeConfig, _ctx: IExecutionContext): Promise<AiNodeOutput> {
     const cfg = ClaudeConfigParser.parse(config);
 
+    // Operator policy (COGNIPIPE_ALLOWED_ENV_VARS), checked before the variable is even read.
+    assertCredentialEnvAllowed(cfg.apiKeyEnv, { nodeLabel: 'ClaudeNode', field: 'apiKeyEnv' });
+
     const apiKey = process.env[cfg.apiKeyEnv];
     if (!apiKey) {
       throw new CogniPipeError(
@@ -150,86 +164,120 @@ export class ClaudeNode extends BaseNode {
       );
     }
 
+    assertCredentialHostAllowed(baseUrl, { nodeLabel: 'ClaudeNode', field: 'baseUrl' });
+
+    const secrets = [apiKey];
     const startTime = Date.now();
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+    // Requests made so far. aiMeta.retryCount is attempts - 1, so it stays 0 unless a 429 was retried.
+    let attempts = 0;
 
-    let response: Response;
-    let rawData: unknown;
+    const sendRequest = async (): Promise<unknown> => {
+      attempts += 1;
+      // A fresh controller and deadline per attempt, so a retry is not born already expired.
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
 
-    try {
+      let response: Response;
+
       try {
-        response = await fetch(buildEndpointUrl(baseUrl, 'messages'), {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            // Anthropic uses x-api-key, NOT "Authorization: Bearer".
-            'x-api-key': apiKey,
-            // REQUIRED on every request — Anthropic has no equivalent of
-            // OpenAI's version-less endpoint.
-            'anthropic-version': ANTHROPIC_API_VERSION,
-          },
-          body: JSON.stringify({
-            model: cfg.model,
-            max_tokens: cfg.maxTokens, // Anthropic requires this
-            temperature: cfg.temperature,
-            messages: [{ role: 'user', content: cfg.prompt }],
-          }),
-          signal: controller.signal,
-        });
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') {
+        try {
+          response = await fetch(buildEndpointUrl(baseUrl, 'messages'), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              // Anthropic uses x-api-key, NOT "Authorization: Bearer".
+              'x-api-key': apiKey,
+              // REQUIRED on every request — Anthropic has no equivalent of
+              // OpenAI's version-less endpoint.
+              'anthropic-version': ANTHROPIC_API_VERSION,
+            },
+            body: JSON.stringify({
+              model: cfg.model,
+              max_tokens: cfg.maxTokens, // Anthropic requires this
+              temperature: cfg.temperature,
+              messages: [{ role: 'user', content: cfg.prompt }],
+            }),
+            // An API endpoint has no reason to redirect, and following one would carry the key to a
+            // host the operator never approved.
+            redirect: 'error',
+            signal: controller.signal,
+          });
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            throw new CogniPipeError(
+              `Anthropic API request timed out after ${DEFAULT_TIMEOUT_MS}ms.`,
+              {
+                code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+                context: { baseUrl, timeout: DEFAULT_TIMEOUT_MS },
+              },
+            );
+          }
           throw new CogniPipeError(
-            `Anthropic API request timed out after ${DEFAULT_TIMEOUT_MS}ms.`,
+            `Anthropic API request failed: ${boundedErrorText(err instanceof Error ? err.message : String(err), secrets)}`,
             {
               code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-              context: { baseUrl, timeout: DEFAULT_TIMEOUT_MS },
+              cause: sanitizeCause(err, secrets),
             },
           );
         }
-        throw new CogniPipeError(
-          `Anthropic API request failed: ${err instanceof Error ? err.message : String(err)}`,
-          {
-            code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-            cause: err instanceof Error ? err : undefined,
-          },
-        );
-      }
 
-      if (!response.ok) {
-        const errBody = await response.text();
-        throw new CogniPipeError(
-          `Anthropic API returned ${response.status}: ${truncateErrorBody(errBody)}`,
-          {
+        if (!response.ok) {
+          let errBody: string;
+          try {
+            errBody = await response.text();
+          } catch (err) {
+            if (err instanceof DOMException && err.name === 'AbortError') {
+              throw new CogniPipeError(
+                `Anthropic API request timed out after ${DEFAULT_TIMEOUT_MS}ms.`,
+                {
+                  code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+                  context: { baseUrl, timeout: DEFAULT_TIMEOUT_MS },
+                },
+              );
+            }
+            throw err;
+          }
+
+          const message = `Anthropic API returned ${response.status}: ${boundedErrorText(errBody, secrets)}`;
+          // Only when the operator opted in with rateLimitPolicy; otherwise a 429 is an ordinary failure.
+          if (response.status === 429 && cfg.rateLimitPolicy !== undefined) {
+            throw new RateLimitError(message, response.headers.get('retry-after'));
+          }
+          throw new CogniPipeError(message, {
             code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
             context: { status: response.status },
-          },
-        );
-      }
+          });
+        }
 
-      try {
-        rawData = await response.json();
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') {
+        try {
+          return await response.json();
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            throw new CogniPipeError(
+              `Anthropic API request timed out after ${DEFAULT_TIMEOUT_MS}ms.`,
+              {
+                code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+                context: { baseUrl, timeout: DEFAULT_TIMEOUT_MS },
+              },
+            );
+          }
           throw new CogniPipeError(
-            `Anthropic API request timed out after ${DEFAULT_TIMEOUT_MS}ms.`,
+            `Anthropic API returned a response that could not be parsed as JSON: ${boundedErrorText(err instanceof Error ? err.message : String(err), secrets)}`,
             {
               code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-              context: { baseUrl, timeout: DEFAULT_TIMEOUT_MS },
+              cause: sanitizeCause(err, secrets),
             },
           );
         }
-        throw new CogniPipeError(
-          `Anthropic API returned a response that could not be parsed as JSON: ${err instanceof Error ? err.message : String(err)}`,
-          {
-            code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-            cause: err instanceof Error ? err : undefined,
-          },
-        );
+      } finally {
+        clearTimeout(timeoutId);
       }
-    } finally {
-      clearTimeout(timeoutId);
-    }
+    };
+
+    const rawData =
+      cfg.rateLimitPolicy === undefined
+        ? await sendRequest()
+        : await RetryManager.execute(sendRequest, cfg.rateLimitPolicy);
 
     const maybe = rawData as Partial<AnthropicMessageResponse> | null;
     if (
@@ -245,7 +293,7 @@ export class ClaudeNode extends BaseNode {
         'Anthropic API returned an incomplete or malformed messages response.',
         {
           code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-          context: { body: rawData },
+          context: { body: describeReceived(rawData) },
         },
       );
     }
@@ -282,10 +330,9 @@ export class ClaudeNode extends BaseNode {
         latencyMs,
         modelUsed: data.model,
         providerUrlUsed: baseUrl,
-        // Hardcoded in v1 per AiExecutionMetadata contract — no retry loop
-        // or fallback chain implemented yet (see README for the
-        // RetryManager follow-up noted in the issue).
-        retryCount: 0,
+        // Retries performed: 0 unless the opt-in rateLimitPolicy retried a 429.
+        // No fallback chain is implemented, so fallbackUsed stays false.
+        retryCount: attempts - 1,
         fallbackUsed: false,
         completionReason: 'success',
       },
