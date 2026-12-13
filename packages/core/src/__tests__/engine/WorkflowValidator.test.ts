@@ -311,7 +311,7 @@ describe('WorkflowValidator', () => {
     });
 
     it('throws with "steps[0].name" in the message when the step name is an empty string', () => {
-      expect.assertions(4);
+      expect.assertions(5);
       const input = { ...validWorkflow, steps: [{ name: '', uses: '@cognipipe/node-http' }] };
 
       try {
@@ -320,6 +320,9 @@ describe('WorkflowValidator', () => {
         expect(isCogniPipeError(err)).toBe(true);
         expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.WORKFLOW_VALIDATION_ERROR);
         expect((err as CogniPipeError).message).toContain('"steps[0].name"');
+        expect((err as CogniPipeError).message).toContain(
+          'Step name must not be empty. Use lowercase letters, digits, hyphens or underscores, starting with a letter (e.g. "fetch-data")',
+        );
         expect((err as CogniPipeError).context).toMatchObject({ path: 'steps[0].name' });
       }
     });
@@ -339,7 +342,7 @@ describe('WorkflowValidator', () => {
     });
 
     it('throws with "steps[0].uses" in the message when uses is an empty string', () => {
-      expect.assertions(4);
+      expect.assertions(5);
       const input = { ...validWorkflow, steps: [{ name: 'fetch-data', uses: '' }] };
 
       try {
@@ -348,6 +351,9 @@ describe('WorkflowValidator', () => {
         expect(isCogniPipeError(err)).toBe(true);
         expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.WORKFLOW_VALIDATION_ERROR);
         expect((err as CogniPipeError).message).toContain('"steps[0].uses"');
+        expect((err as CogniPipeError).message).toContain(
+          'Step "uses" field must be a non-empty package name, e.g. "@cognipipe/node-http"',
+        );
         expect((err as CogniPipeError).context).toMatchObject({ path: 'steps[0].uses' });
       }
     });
@@ -671,7 +677,15 @@ describe('WorkflowValidator', () => {
         scenario: 'step name is empty',
         step: { name: '', uses: '@cognipipe/node-http' },
         expectedPath: 'steps[0].name',
-        expectedMessage: 'Step name must have at least 1 character',
+        expectedMessage:
+          'Step name must not be empty. Use lowercase letters, digits, hyphens or underscores, starting with a letter (e.g. "fetch-data")',
+      },
+      {
+        scenario: 'uses is empty',
+        step: { name: 'fetch-data', uses: '' },
+        expectedPath: 'steps[0].uses',
+        expectedMessage:
+          'Step "uses" field must be a non-empty package name, e.g. "@cognipipe/node-http"',
       },
       {
         scenario: 'dependsOn is not an array',
@@ -724,6 +738,46 @@ describe('WorkflowValidator', () => {
         },
         expectedPath: 'steps[0].retry.delayMs',
         expectedMessage: 'Step retry delay must be an integer',
+      },
+      {
+        scenario: 'retry.attempts is below 1',
+        step: {
+          name: 'fetch-data',
+          uses: '@cognipipe/node-http',
+          retry: { attempts: 0, delayMs: 0 },
+        },
+        expectedPath: 'steps[0].retry.attempts',
+        expectedMessage: 'Step retry attempts must be at least 1 and at most 10',
+      },
+      {
+        scenario: 'retry.attempts is above 10',
+        step: {
+          name: 'fetch-data',
+          uses: '@cognipipe/node-http',
+          retry: { attempts: 11, delayMs: 0 },
+        },
+        expectedPath: 'steps[0].retry.attempts',
+        expectedMessage: 'Step retry attempts must be at least 1 and at most 10',
+      },
+      {
+        scenario: 'retry.delayMs is negative',
+        step: {
+          name: 'fetch-data',
+          uses: '@cognipipe/node-http',
+          retry: { attempts: 1, delayMs: -1 },
+        },
+        expectedPath: 'steps[0].retry.delayMs',
+        expectedMessage: 'Step retry delay must be at least 0',
+      },
+      {
+        scenario: 'retry.backoff is invalid',
+        step: {
+          name: 'fetch-data',
+          uses: '@cognipipe/node-http',
+          retry: { attempts: 1, delayMs: 0, backoff: 'quadratic' },
+        },
+        expectedPath: 'steps[0].retry.backoff',
+        expectedMessage: 'Step retry backoff mode must be linear or exponential',
       },
       {
         scenario: 'dependsOn references an undefined step',

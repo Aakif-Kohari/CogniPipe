@@ -35,12 +35,17 @@ export const RetryConfigSchema = z.object({
 export const StepConfigSchema = z.object({
   name: z
     .string({ error: 'Step name must be a string' })
-    .min(1, 'Step name must have at least 1 character')
+    .min(
+      1,
+      'Step name must not be empty. Use lowercase letters, digits, hyphens or underscores, starting with a letter (e.g. "fetch-data")',
+    )
     .regex(
       /^[a-z][a-z0-9-_]*$/,
       'Step name must be lowercase, start with a letter, and contain only letters, numbers, hyphens, or underscores',
     ),
-  uses: z.string().min(1, 'Step "uses" field must be a non-empty package name'),
+  uses: z
+    .string()
+    .min(1, 'Step "uses" field must be a non-empty package name, e.g. "@cognipipe/node-http"'),
   config: z.record(z.string(), z.unknown()).default({}),
   dependsOn: z
     .array(z.string({ error: 'Step dependsOn entries must be strings' }), {
