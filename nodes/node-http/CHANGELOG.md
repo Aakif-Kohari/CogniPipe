@@ -1,5 +1,13 @@
 # @cognipipe/node-http
 
+## 0.1.14
+
+### Patch Changes
+
+- Updated dependencies [a482273]
+  - @cognipipe/core@0.6.1
+  - @cognipipe/sdk@0.2.7
+
 ## 0.1.13
 
 ### Patch Changes
