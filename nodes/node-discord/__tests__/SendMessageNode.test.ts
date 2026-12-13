@@ -373,6 +373,51 @@ describe('SendMessageNode', () => {
         path: 'embeds[0].title',
       },
       {
+        name: 'whitespace-only embed title',
+        config: { embeds: [{ title: '   ' }] },
+        path: 'embeds[0].title',
+      },
+      {
+        name: 'embed title over 256 after trimming',
+        config: { embeds: [{ title: ` ${'t'.repeat(257)} ` }] },
+        path: 'embeds[0].title',
+      },
+      {
+        name: 'embed url mailto scheme',
+        config: { embeds: [{ url: 'mailto:someone@example.com' }] },
+        path: 'embeds[0].url',
+      },
+      {
+        name: 'author url mailto scheme',
+        config: { embeds: [{ author: { name: 'A', url: 'mailto:someone@example.com' } }] },
+        path: 'embeds[0].author.url',
+      },
+      {
+        name: 'author iconUrl javascript scheme',
+        config: { embeds: [{ author: { name: 'A', iconUrl: 'javascript:alert(1)' } }] },
+        path: 'embeds[0].author.iconUrl',
+      },
+      {
+        name: 'footer iconUrl ftp scheme',
+        config: { embeds: [{ footer: { text: 'f', iconUrl: 'ftp://example.com/icon.png' } }] },
+        path: 'embeds[0].footer.iconUrl',
+      },
+      {
+        name: 'thumbnailUrl attachment reference',
+        config: { embeds: [{ thumbnailUrl: 'attachment://thumb.png' }] },
+        path: 'embeds[0].thumbnailUrl',
+      },
+      {
+        name: 'imageUrl attachment reference',
+        config: { embeds: [{ imageUrl: 'attachment://big.png' }] },
+        path: 'embeds[0].imageUrl',
+      },
+      {
+        name: 'imageUrl javascript scheme',
+        config: { embeds: [{ imageUrl: 'javascript:alert(1)' }] },
+        path: 'embeds[0].imageUrl',
+      },
+      {
         name: 'embed description of 4097 characters',
         config: { embeds: [{ description: 'd'.repeat(4097) }] },
         path: 'embeds[0].description',
@@ -524,6 +569,66 @@ describe('SendMessageNode', () => {
 
       expect(result).toEqual({ ok: true, messageId: MESSAGE_ID, channelId: CHANNEL_ID });
       expect(sentRequest().body.embeds).toEqual([embed]);
+    });
+
+    it('accepts padded embed text at the trimmed limits and sends it unchanged', async () => {
+      mockFetchOnce(successBody);
+      // Raw lengths exceed the caps; trimmed lengths are exactly at them.
+      // Discord excludes leading/trailing whitespace from its limits, and
+      // the payload is preserved verbatim (Discord trims server-side).
+      const embed = {
+        title: ` ${'t'.repeat(256)} `,
+        fields: [{ name: ` ${'n'.repeat(256)} `, value: ` ${'v'.repeat(1024)} `, inline: true }],
+      };
+
+      const result = await node.execute({ embeds: [embed] } as NodeConfig, mockCtx);
+
+      expect(result).toEqual({ ok: true, messageId: MESSAGE_ID, channelId: CHANNEL_ID });
+      expect(sentRequest().body.embeds).toEqual([embed]);
+    });
+
+    it('accepts padded aggregate embed text totaling exactly 6000 after trimming', async () => {
+      mockFetchOnce(successBody);
+      const embeds = [
+        { description: `  ${'a'.repeat(4096)}  ` },
+        { description: ` ${'b'.repeat(1904)} ` },
+      ];
+
+      const result = await node.execute({ embeds } as NodeConfig, mockCtx);
+
+      expect(result).toEqual({ ok: true, messageId: MESSAGE_ID, channelId: CHANNEL_ID });
+    });
+
+    it('accepts http:// URLs for every embed URL field', async () => {
+      mockFetchOnce(successBody);
+      const embed = {
+        url: 'http://example.com/page',
+        author: {
+          name: 'Author',
+          url: 'http://example.com/author',
+          iconUrl: 'http://example.com/author.png',
+        },
+        footer: { text: 'footer', iconUrl: 'http://example.com/footer.png' },
+        thumbnailUrl: 'http://example.com/thumb.png',
+        imageUrl: 'http://example.com/big.png',
+      };
+
+      const result = await node.execute({ embeds: [embed] } as NodeConfig, mockCtx);
+
+      expect(result).toEqual({ ok: true, messageId: MESSAGE_ID, channelId: CHANNEL_ID });
+      expect(sentRequest().body.embeds).toEqual([
+        {
+          url: 'http://example.com/page',
+          author: {
+            name: 'Author',
+            url: 'http://example.com/author',
+            icon_url: 'http://example.com/author.png',
+          },
+          footer: { text: 'footer', icon_url: 'http://example.com/footer.png' },
+          thumbnail: { url: 'http://example.com/thumb.png' },
+          image: { url: 'http://example.com/big.png' },
+        },
+      ]);
     });
 
     it('accepts a username of exactly 80 characters', async () => {
@@ -752,6 +857,64 @@ describe('SendMessageNode', () => {
         expect(errorSurface(error)).not.toContain(TOKEN);
         // The generic expectation text itself contains "<token>" — but never the real one.
         expect(errorSurface(error)).not.toContain(WEBHOOK_URL);
+      },
+    );
+
+    it('preserves a valid thread_id alongside wait=true', async () => {
+      const threadId = '123456789012345678';
+      process.env = {
+        ...ORIGINAL_ENV,
+        DISCORD_WEBHOOK_URL: `${WEBHOOK_URL}?thread_id=${threadId}`,
+      };
+      mockFetchOnce(successBody);
+
+      const result = await node.execute({ content: 'hi' } as NodeConfig, mockCtx);
+
+      expect(result).toEqual({ ok: true, messageId: MESSAGE_ID, channelId: CHANNEL_ID });
+      expect(sentRequest().url).toBe(`${WEBHOOK_URL}?wait=true&thread_id=${threadId}`);
+    });
+
+    it('drops unrelated query params and fragments while keeping thread_id and forcing wait=true', async () => {
+      const threadId = '123456789012345678';
+      process.env = {
+        ...ORIGINAL_ENV,
+        DISCORD_WEBHOOK_URL: `${WEBHOOK_URL}?wait=false&foo=bar&thread_id=${threadId}#frag`,
+      };
+      mockFetchOnce(successBody);
+
+      await node.execute({ content: 'hi' } as NodeConfig, mockCtx);
+
+      expect(sentRequest().url).toBe(`${WEBHOOK_URL}?wait=true&thread_id=${threadId}`);
+    });
+
+    it.each([
+      { name: 'non-numeric thread_id', query: 'thread_id=abc' },
+      { name: 'empty thread_id', query: 'thread_id=' },
+      { name: 'short thread_id', query: 'thread_id=123' },
+      {
+        name: 'duplicate thread_id',
+        query: 'thread_id=123456789012345678&thread_id=123456789012345678',
+      },
+    ])(
+      'rejects $name with NODE_CONFIG_INVALID without calling fetch or leaking',
+      async ({ query }) => {
+        process.env = { ...ORIGINAL_ENV, DISCORD_WEBHOOK_URL: `${WEBHOOK_URL}?${query}` };
+
+        let caught: unknown;
+        try {
+          await node.execute({ content: 'hi' } as NodeConfig, mockCtx);
+        } catch (err) {
+          caught = err;
+        }
+
+        expect.assertions(6);
+        expect(isCogniPipeError(caught)).toBe(true);
+        const error = caught as CogniPipeError;
+        expect(error.code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+        expect(error.message).toContain('thread_id');
+        expect(error.context).toEqual({ webhookUrlEnv: 'DISCORD_WEBHOOK_URL' });
+        expect(fetchCallCount()).toBe(0);
+        expect(errorSurface(error)).not.toContain(TOKEN);
       },
     );
 
@@ -1381,6 +1544,15 @@ describe('SendMessageNode', () => {
       { name: 'non-string channel_id', body: { id: MESSAGE_ID, channel_id: 123 } },
       { name: 'empty id', body: { id: '', channel_id: CHANNEL_ID } },
       { name: 'empty channel_id', body: { id: MESSAGE_ID, channel_id: '' } },
+      { name: 'non-snowflake id', body: { id: 'not-an-id', channel_id: CHANNEL_ID } },
+      { name: 'non-snowflake channel_id', body: { id: MESSAGE_ID, channel_id: 'not-a-channel' } },
+      { name: 'too-short numeric id', body: { id: '123', channel_id: CHANNEL_ID } },
+      { name: 'overlong channel_id', body: { id: MESSAGE_ID, channel_id: '1'.repeat(21) } },
+      { name: 'id with whitespace', body: { id: ` ${MESSAGE_ID}`, channel_id: CHANNEL_ID } },
+      {
+        name: 'unsafe numeric id type',
+        body: { id: Number('987654321098765432'), channel_id: CHANNEL_ID },
+      },
     ])('rejects a success body with $name', async ({ body }) => {
       mockFetchOnce(body);
 
@@ -1397,6 +1569,18 @@ describe('SendMessageNode', () => {
       expect(error.code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
       expect(error.message).toContain('incomplete response');
       expectNoWebhookLeak(error);
+    });
+
+    it('accepts valid snowflakes above MAX_SAFE_INTEGER and returns them verbatim as strings', async () => {
+      const bigId = '1234567890123456789'; // 19 digits > Number.MAX_SAFE_INTEGER
+      const bigChannelId = '999999999999999999'; // 18 digits
+      expect(Number(BigInt(bigId)) > Number.MAX_SAFE_INTEGER).toBe(true);
+      mockFetchOnce({ id: bigId, channel_id: bigChannelId });
+
+      const result = await node.execute({ content: 'hi' } as NodeConfig, mockCtx);
+
+      expect(result).toEqual({ ok: true, messageId: bigId, channelId: bigChannelId });
+      expect(typeof result.messageId).toBe('string');
     });
 
     it.each([
@@ -1431,10 +1615,16 @@ describe('SendMessageNode', () => {
       },
     );
 
-    it('never leaks a partial token through the JSON parse failure path', async () => {
-      // V8's parser error embeds a snippet of the body; if that error were
-      // attached, a token fragment would survive in the cause.
-      mockFetchOnce(`x${TOKEN}not-json`, { status: 200 });
+    it('never leaks a partial token excerpt through the JSON parse failure path', async () => {
+      // Regression: the body contains only a FRAGMENT of the token (not the
+      // full token, not a webhook path) — exact-needle and structural
+      // redaction cannot identify fragments in free text. The malformed-JSON
+      // error must therefore carry no body excerpt at all (static message +
+      // static cause), or this fragment would appear in the top-level error.
+      const fragment = TOKEN.slice(0, 12);
+      expect(fragment.length).toBeGreaterThan(0);
+      expect(TOKEN).not.toBe(fragment);
+      mockFetchOnce(`x${fragment}not-json`, { status: 200 });
 
       let caught: unknown;
       try {
@@ -1443,11 +1633,14 @@ describe('SendMessageNode', () => {
         caught = err;
       }
 
-      expect.assertions(6);
+      expect.assertions(11);
       expect(isCogniPipeError(caught)).toBe(true);
       const error = caught as CogniPipeError;
       expect(error.code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+      expect(error.message).toBe('Discord returned a response that could not be parsed as JSON.');
       expect((error.cause as Error).message).toBe('Discord response body is not valid JSON.');
+      expect(error.context).toEqual({ status: 200 });
+      expect(errorSurface(error)).not.toContain(fragment);
       expect(errorSurface(error)).not.toContain(TOKEN);
       expectNoWebhookLeak(error);
     });

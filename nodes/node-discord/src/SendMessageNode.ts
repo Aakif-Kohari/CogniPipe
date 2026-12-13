@@ -33,17 +33,52 @@ export interface SendMessageNodeOutput extends NodeOutput {
 }
 
 /**
+ * Embed text field whose length is measured the way Discord measures it:
+ * leading and trailing whitespace is excluded ("trimmed automatically" per
+ * the Embed Limits documentation), so a padded value within the limit
+ * passes and whitespace-only text counts as empty. The value itself is
+ * sent untouched — Discord applies the same trimming server-side.
+ */
+function boundedEmbedText(maxLength: number): z.ZodString {
+  return z.string().refine(value => {
+    const trimmedLength = value.trim().length;
+    return trimmedLength >= 1 && trimmedLength <= maxLength;
+  }, `Must be between 1 and ${maxLength} characters long, excluding leading and trailing whitespace`);
+}
+
+/**
+ * Embed URL field restricted to the schemes Discord accepts for embed
+ * links/media: `http:` and `https:`. Plain `.url()` also accepts e.g.
+ * `mailto:`/`javascript:`, which Discord rejects at send time — and
+ * `attachment://` references are never accepted because this node does not
+ * upload files/attachments.
+ */
+function httpEmbedUrl(): z.ZodString {
+  return z
+    .string()
+    .url()
+    .refine(value => {
+      try {
+        const protocol = new URL(value).protocol;
+        return protocol === 'http:' || protocol === 'https:';
+      } catch {
+        return false;
+      }
+    }, 'Must be an http:// or https:// URL');
+}
+
+/**
  * One message embed. Field limits mirror Discord's own limits so a config
  * error surfaces here (as `NODE_CONFIG_INVALID`) instead of as an opaque
  * Discord 400 at request time.
  */
 const EmbedSchema = z.object({
-  /** Embed title. Discord allows at most 256 characters. */
-  title: z.string().min(1).max(256).optional(),
-  /** Embed body text. Discord allows at most 4096 characters. */
-  description: z.string().min(1).max(4096).optional(),
-  /** Title link URL. */
-  url: z.string().url().optional(),
+  /** Embed title. Discord allows at most 256 characters, excluding leading/trailing whitespace. */
+  title: boundedEmbedText(256).optional(),
+  /** Embed body text. Discord allows at most 4096 characters, excluding leading/trailing whitespace. */
+  description: boundedEmbedText(4096).optional(),
+  /** Title link URL. Must be http(s). */
+  url: httpEmbedUrl().optional(),
   /** Left border colour as a decimal RGB integer (0–16,777,215), e.g. `0x5865f2` written in decimal. */
   color: z.number().int().min(0).max(16_777_215).optional(),
   /** ISO 8601 timestamp shown at the bottom of the embed. */
@@ -51,35 +86,35 @@ const EmbedSchema = z.object({
   /** Author block shown at the top of the embed. */
   author: z
     .object({
-      /** Author name (1–256 characters). */
-      name: z.string().min(1).max(256),
-      /** Optional author profile URL. */
-      url: z.string().url().optional(),
-      /** Optional author avatar URL (sent as `icon_url`). */
-      iconUrl: z.string().url().optional(),
+      /** Author name (1–256 characters, excluding leading/trailing whitespace). */
+      name: boundedEmbedText(256),
+      /** Optional author profile URL. Must be http(s). */
+      url: httpEmbedUrl().optional(),
+      /** Optional author avatar URL (sent as `icon_url`). Must be http(s). */
+      iconUrl: httpEmbedUrl().optional(),
     })
     .optional(),
   /** Footer block shown at the bottom of the embed. */
   footer: z
     .object({
-      /** Footer text (1–2048 characters). */
-      text: z.string().min(1).max(2048),
-      /** Optional footer icon URL (sent as `icon_url`). */
-      iconUrl: z.string().url().optional(),
+      /** Footer text (1–2048 characters, excluding leading/trailing whitespace). */
+      text: boundedEmbedText(2048),
+      /** Optional footer icon URL (sent as `icon_url`). Must be http(s). */
+      iconUrl: httpEmbedUrl().optional(),
     })
     .optional(),
-  /** Thumbnail image URL rendered at the top-right of the embed (sent as `thumbnail.url`). */
-  thumbnailUrl: z.string().url().optional(),
-  /** Large image URL rendered at the bottom of the embed (sent as `image.url`). */
-  imageUrl: z.string().url().optional(),
+  /** Thumbnail image URL rendered at the top-right of the embed (sent as `thumbnail.url`). Must be http(s). */
+  thumbnailUrl: httpEmbedUrl().optional(),
+  /** Large image URL rendered at the bottom of the embed (sent as `image.url`). Must be http(s). */
+  imageUrl: httpEmbedUrl().optional(),
   /** Up to 25 name/value fields. Discord allows at most 25 per embed. */
   fields: z
     .array(
       z.object({
-        /** Field name (1–256 characters). */
-        name: z.string().min(1).max(256),
-        /** Field value (1–1024 characters). */
-        value: z.string().min(1).max(1024),
+        /** Field name (1–256 characters, excluding leading/trailing whitespace). */
+        name: boundedEmbedText(256),
+        /** Field value (1–1024 characters, excluding leading/trailing whitespace). */
+        value: boundedEmbedText(1024),
         /** Whether the field renders inline next to other inline fields. */
         inline: z.boolean().optional(),
       }),
@@ -100,17 +135,18 @@ const MAX_COMBINED_EMBED_CHARS = 6000;
 /**
  * Sums the text Discord counts toward the 6000-character combined embed
  * limit: titles, descriptions, author names, footer text, and every field
- * name and value. URL-like fields do not count.
+ * name and value — each measured after trimming leading/trailing
+ * whitespace, matching Discord's Embed Limits. URL-like fields do not count.
  */
 function combinedEmbedTextLength(embeds: Embed[]): number {
   let total = 0;
   for (const embed of embeds) {
-    total += embed.title?.length ?? 0;
-    total += embed.description?.length ?? 0;
-    total += embed.author?.name.length ?? 0;
-    total += embed.footer?.text.length ?? 0;
+    total += embed.title?.trim().length ?? 0;
+    total += embed.description?.trim().length ?? 0;
+    total += embed.author?.name.trim().length ?? 0;
+    total += embed.footer?.text.trim().length ?? 0;
     for (const field of embed.fields ?? []) {
-      total += field.name.length + field.value.length;
+      total += field.name.trim().length + field.value.trim().length;
     }
   }
   return total;
@@ -250,6 +286,14 @@ const WEBHOOK_PATH_PATTERN = /^\/api\/webhooks\/(\d+)\/([^/]+)$/;
  * substring redaction cannot match.
  */
 const WEBHOOK_TOKEN_PATTERN = /^[A-Za-z0-9._-]+$/;
+
+/**
+ * A Discord snowflake ID as a decimal string (17–20 digits — the shape
+ * discord.py and Discord's own documentation use). Never converted to a
+ * JavaScript number: IDs exceed `Number.MAX_SAFE_INTEGER`, so numeric
+ * conversion would silently corrupt them.
+ */
+const SNOWFLAKE_PATTERN = /^\d{17,20}$/;
 
 /**
  * A valid environment variable NAME: a letter or underscore followed by
@@ -531,10 +575,26 @@ function readWebhookUrl(webhookUrlEnv: string): { requestUrl: string; secrets: W
     throw invalid('does not contain a valid Discord webhook URL.');
   }
 
-  // Rebuild the request URL from validated parts only: any query, hash, or
-  // userinfo in the env value is dropped, and `wait=true` asks Discord to
-  // return the created message (HTTP 200) instead of an empty 204.
-  const requestUrl = `${parsed.origin}/api/webhooks/${webhookId}/${token}?wait=true`;
+  // `thread_id` is the one query parameter preserved (Discord routes the
+  // message into that thread inside the webhook's channel): it must be a
+  // single valid snowflake when present. Every other query parameter and
+  // any fragment is dropped by the rebuild below.
+  const threadIds = parsed.searchParams.getAll('thread_id');
+  let threadId: string | undefined;
+  if (threadIds.length > 0) {
+    const [only] = threadIds;
+    if (threadIds.length !== 1 || only === undefined || !SNOWFLAKE_PATTERN.test(only)) {
+      throw invalid('contains an invalid thread_id (expected a single numeric Discord thread ID).');
+    }
+    threadId = only;
+  }
+
+  // Rebuild the request URL from validated parts only: `wait=true` asks
+  // Discord to return the created message (HTTP 200) instead of an empty
+  // 204, and a validated `thread_id` is preserved alongside it. All other
+  // query parameters, hashes, and userinfo from the env value are dropped.
+  const query = threadId !== undefined ? `wait=true&thread_id=${threadId}` : 'wait=true';
+  const requestUrl = `${parsed.origin}/api/webhooks/${webhookId}/${token}?${query}`;
   const secrets: WebhookSecrets = { requestUrl, url: value, token };
   return { requestUrl, secrets };
 }
@@ -715,17 +775,17 @@ async function sendWebhookMessage(cfg: ValidatedConfig): Promise<SendMessageNode
   try {
     data = JSON.parse(responseText) as unknown;
   } catch {
-    // Deliberately NOT attaching the parser error: V8's message embeds a
-    // snippet of the body, which can retain a fragment of a credential if
-    // the body echoed one. A static cause keeps every surface clean.
-    throw new CogniPipeError(
-      `Discord returned a response that could not be parsed as JSON: ${safeErrorText(responseText, secrets)}`,
-      {
-        code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-        context: { status: response.status },
-        cause: new Error('Discord response body is not valid JSON.'),
-      },
-    );
+    // Deliberately NOT attaching the parser error and NOT excerpting the
+    // body: V8's message embeds a snippet of the body, and even a redacted
+    // excerpt can retain a fragment of a credential if the body echoed one
+    // outside a webhook path (redaction matches whole paths/tokens, not
+    // arbitrary fragments). Static message + static cause keep every
+    // surface clean; only the HTTP status is surfaced.
+    throw new CogniPipeError('Discord returned a response that could not be parsed as JSON.', {
+      code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+      context: { status: response.status },
+      cause: new Error('Discord response body is not valid JSON.'),
+    });
   }
 
   const result = asRecord(data);
@@ -737,9 +797,16 @@ async function sendWebhookMessage(cfg: ValidatedConfig): Promise<SendMessageNode
   }
 
   const { id, channel_id: channelId } = result;
-  // Both must be non-empty strings: an empty ID is not a usable message
-  // reference, and accepting it would corrupt downstream step outputs.
-  if (typeof id !== 'string' || id === '' || typeof channelId !== 'string' || channelId === '') {
+  // Both must be valid decimal snowflake strings (checked as strings,
+  // never converted to numbers — snowflakes exceed MAX_SAFE_INTEGER). A
+  // malformed value would otherwise be stored as an unusable downstream
+  // reference by the executor.
+  if (
+    typeof id !== 'string' ||
+    !SNOWFLAKE_PATTERN.test(id) ||
+    typeof channelId !== 'string' ||
+    !SNOWFLAKE_PATTERN.test(channelId)
+  ) {
     throw new CogniPipeError(
       'Discord returned an incomplete response: expected string "id" and "channel_id" fields.',
       {

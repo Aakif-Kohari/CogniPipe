@@ -31,6 +31,13 @@ environment variable, never from workflow config.
    Never commit this value. If it ever leaks, delete the webhook in Discord
    and create a new one — that invalidates the old URL immediately.
 
+   To post into a specific thread instead of the channel itself, append
+   Discord's `thread_id` query parameter to the stored URL
+   (`...?thread_id=<numeric thread ID>`). The node preserves a valid
+   `thread_id` (a single decimal snowflake) alongside its own `wait=true`
+   and drops every other query parameter; a malformed `thread_id` fails
+   locally with `NODE_CONFIG_INVALID` before any request is sent.
+
 ## SendMessageNode
 
 ### Usage
@@ -86,24 +93,29 @@ channelId: '{{ steps.notify.output.channelId }}'
 
 Each embed is an object with these optionally-present fields. Limits mirror
 Discord's own limits, so violations fail locally with `NODE_CONFIG_INVALID`
-instead of as an opaque Discord 400.
+instead of as an opaque Discord 400. As in Discord's Embed Limits, leading
+and trailing whitespace does not count toward any character limit (values
+are sent exactly as configured; Discord trims them itself). All URL fields
+accept only `http://` and `https://` URLs — other schemes (including
+`attachment://`, since this node does not upload files) are rejected locally.
 
-| Field          | Type                          | Limits                                                                |
-| -------------- | ----------------------------- | --------------------------------------------------------------------- |
-| `title`        | `string`                      | 1–256 characters                                                      |
-| `description`  | `string`                      | 1–4096 characters                                                     |
-| `url`          | `string` (URL)                | Title link                                                            |
-| `color`        | `number` (integer)            | 0–16777215 (decimal RGB, e.g. `0x5865f2` written in decimal)          |
-| `timestamp`    | `string` (ISO 8601 date-time) | e.g. `2026-12-13T10:00:00.000Z`                                       |
-| `author`       | `{ name, url?, iconUrl? }`    | `name` 1–256 characters; `iconUrl` sent as `icon_url`                 |
-| `footer`       | `{ text, iconUrl? }`          | `text` 1–2048 characters; `iconUrl` sent as `icon_url`                |
-| `thumbnailUrl` | `string` (URL)                | Sent as `thumbnail: { url }`                                          |
-| `imageUrl`     | `string` (URL)                | Sent as `image: { url }`                                              |
-| `fields`       | `{ name, value, inline? }[]`  | At most 25 fields; `name` 1–256 characters; `value` 1–1024 characters |
+| Field          | Type                          | Limits                                                                             |
+| -------------- | ----------------------------- | ---------------------------------------------------------------------------------- |
+| `title`        | `string`                      | 1–256 characters (excluding leading/trailing whitespace)                           |
+| `description`  | `string`                      | 1–4096 characters (excluding leading/trailing whitespace)                          |
+| `url`          | `string` (URL)                | Title link; http(s) only                                                           |
+| `color`        | `number` (integer)            | 0–16777215 (decimal RGB, e.g. `0x5865f2` written in decimal)                       |
+| `timestamp`    | `string` (ISO 8601 date-time) | e.g. `2026-12-13T10:00:00.000Z`                                                    |
+| `author`       | `{ name, url?, iconUrl? }`    | `name` 1–256 characters (trimmed); URLs http(s) only; `iconUrl` sent as `icon_url` |
+| `footer`       | `{ text, iconUrl? }`          | `text` 1–2048 characters (trimmed); `iconUrl` http(s) only, sent as `icon_url`     |
+| `thumbnailUrl` | `string` (URL)                | http(s) only; sent as `thumbnail: { url }`                                         |
+| `imageUrl`     | `string` (URL)                | http(s) only; sent as `image: { url }`                                             |
+| `fields`       | `{ name, value, inline? }[]`  | At most 25 fields; `name` 1–256, `value` 1–1024 characters (trimmed)               |
 
 The **combined** text of all embeds — titles, descriptions, author names,
-footer text, and every field name and value — must be at most 6000
-characters (Discord's limit for a single message).
+footer text, and every field name and value, each excluding leading/trailing
+whitespace — must be at most 6000 characters (Discord's limit for a single
+message).
 
 Keys that are not set are omitted from the request entirely.
 
