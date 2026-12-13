@@ -527,6 +527,19 @@ describe('SendMessageNode', () => {
       },
     );
 
+    it('rethrows a non-config error raised while reading the config', async () => {
+      const failure = new Error('config getter failed');
+      const config = Object.defineProperty({}, 'content', {
+        enumerable: true,
+        get() {
+          throw failure;
+        },
+      });
+
+      await expect(node.execute(config as NodeConfig, mockCtx)).rejects.toBe(failure);
+      expect(fetchCallCount()).toBe(0);
+    });
+
     it('accepts content of exactly 2000 characters (Discord limit)', async () => {
       mockFetchOnce(successBody);
 
