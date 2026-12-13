@@ -1,5 +1,11 @@
 # @cognipipe/core
 
+## 0.6.1
+
+### Patch Changes
+
+- a482273: Make `CogniPipeError` messages more actionable.
+
 ## 0.6.0
 
 ### Minor Changes
