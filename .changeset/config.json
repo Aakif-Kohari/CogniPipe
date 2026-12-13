@@ -13,6 +13,7 @@
     "@cognipipe/node-github",
     "@cognipipe/node-openai",
     "@cognipipe/node-slack",
+    "@cognipipe/node-discord",
     "@cognipipe/testing"
   ],
   "___experimentalUnsafeOptions_WILL_CHANGE_IN_PATCH": {
