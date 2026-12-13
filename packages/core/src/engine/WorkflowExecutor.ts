@@ -374,7 +374,7 @@ export class WorkflowExecutor {
     const cycles = detectCycles(config.steps);
     if (cycles.length > 0) {
       throw new CogniPipeError(
-        `Workflow "${config.name}" has a circular dependency: ${cycles[0]}`,
+        `Workflow "${config.name}" has a circular dependency: ${cycles[0]}. Reorganize the dependsOn graph to eliminate the cycle.`,
         { code: COGNIPIPE_ERROR_CODES.CIRCULAR_DEPENDENCY, context: { cycles } },
       );
     }

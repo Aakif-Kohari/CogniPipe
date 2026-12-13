@@ -311,7 +311,7 @@ describe('WorkflowValidator', () => {
     });
 
     it('throws with "steps[0].name" in the message when the step name is an empty string', () => {
-      expect.assertions(4);
+      expect.assertions(5);
       const input = { ...validWorkflow, steps: [{ name: '', uses: '@cognipipe/node-http' }] };
 
       try {
@@ -320,6 +320,9 @@ describe('WorkflowValidator', () => {
         expect(isCogniPipeError(err)).toBe(true);
         expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.WORKFLOW_VALIDATION_ERROR);
         expect((err as CogniPipeError).message).toContain('"steps[0].name"');
+        expect((err as CogniPipeError).message).toContain(
+          'Step name must not be empty. Use lowercase letters, digits, hyphens or underscores, starting with a letter (e.g. "fetch-data")',
+        );
         expect((err as CogniPipeError).context).toMatchObject({ path: 'steps[0].name' });
       }
     });
@@ -339,7 +342,7 @@ describe('WorkflowValidator', () => {
     });
 
     it('throws with "steps[0].uses" in the message when uses is an empty string', () => {
-      expect.assertions(4);
+      expect.assertions(5);
       const input = { ...validWorkflow, steps: [{ name: 'fetch-data', uses: '' }] };
 
       try {
@@ -348,6 +351,9 @@ describe('WorkflowValidator', () => {
         expect(isCogniPipeError(err)).toBe(true);
         expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.WORKFLOW_VALIDATION_ERROR);
         expect((err as CogniPipeError).message).toContain('"steps[0].uses"');
+        expect((err as CogniPipeError).message).toContain(
+          'Step "uses" field must be a non-empty package name, e.g. "@cognipipe/node-http"',
+        );
         expect((err as CogniPipeError).context).toMatchObject({ path: 'steps[0].uses' });
       }
     });
@@ -651,6 +657,197 @@ describe('WorkflowValidator', () => {
         ],
       });
       expect(config.steps).toHaveLength(2);
+    });
+  });
+
+  describe('actionable schema messages', () => {
+    const messageCases: Array<{
+      scenario: string;
+      step: Record<string, unknown>;
+      expectedPath: string;
+      expectedMessage: string;
+    }> = [
+      {
+        scenario: 'step name is not a string',
+        step: { name: 123, uses: '@cognipipe/node-http' },
+        expectedPath: 'steps[0].name',
+        expectedMessage: 'Step name must be a string',
+      },
+      {
+        scenario: 'step name is empty',
+        step: { name: '', uses: '@cognipipe/node-http' },
+        expectedPath: 'steps[0].name',
+        expectedMessage:
+          'Step name must not be empty. Use lowercase letters, digits, hyphens or underscores, starting with a letter (e.g. "fetch-data")',
+      },
+      {
+        scenario: 'uses is empty',
+        step: { name: 'fetch-data', uses: '' },
+        expectedPath: 'steps[0].uses',
+        expectedMessage:
+          'Step "uses" field must be a non-empty package name, e.g. "@cognipipe/node-http"',
+      },
+      {
+        scenario: 'dependsOn is not an array',
+        step: { name: 'fetch-data', uses: '@cognipipe/node-http', dependsOn: 'step-a' },
+        expectedPath: 'steps[0].dependsOn',
+        expectedMessage: 'Step dependsOn must be an array of strings',
+      },
+      {
+        scenario: 'dependsOn contains a non-string entry',
+        step: { name: 'fetch-data', uses: '@cognipipe/node-http', dependsOn: [123] },
+        expectedPath: 'steps[0].dependsOn[0]',
+        expectedMessage: 'Step dependsOn entries must be strings',
+      },
+      {
+        scenario: 'retry.attempts is not a number',
+        step: {
+          name: 'fetch-data',
+          uses: '@cognipipe/node-http',
+          retry: { attempts: '3', delayMs: 0 },
+        },
+        expectedPath: 'steps[0].retry.attempts',
+        expectedMessage: 'Step retry attempts must be a number',
+      },
+      {
+        scenario: 'retry.attempts is not an integer',
+        step: {
+          name: 'fetch-data',
+          uses: '@cognipipe/node-http',
+          retry: { attempts: 2.5, delayMs: 0 },
+        },
+        expectedPath: 'steps[0].retry.attempts',
+        expectedMessage: 'Step retry attempts must be an integer',
+      },
+      {
+        scenario: 'retry.delayMs is not a number',
+        step: {
+          name: 'fetch-data',
+          uses: '@cognipipe/node-http',
+          retry: { attempts: 1, delayMs: '100' },
+        },
+        expectedPath: 'steps[0].retry.delayMs',
+        expectedMessage: 'Step retry delay must be a number',
+      },
+      {
+        scenario: 'retry.delayMs is not an integer',
+        step: {
+          name: 'fetch-data',
+          uses: '@cognipipe/node-http',
+          retry: { attempts: 1, delayMs: 1.5 },
+        },
+        expectedPath: 'steps[0].retry.delayMs',
+        expectedMessage: 'Step retry delay must be an integer',
+      },
+      {
+        scenario: 'retry.attempts is below 1',
+        step: {
+          name: 'fetch-data',
+          uses: '@cognipipe/node-http',
+          retry: { attempts: 0, delayMs: 0 },
+        },
+        expectedPath: 'steps[0].retry.attempts',
+        expectedMessage: 'Step retry attempts must be at least 1 and at most 10',
+      },
+      {
+        scenario: 'retry.attempts is above 10',
+        step: {
+          name: 'fetch-data',
+          uses: '@cognipipe/node-http',
+          retry: { attempts: 11, delayMs: 0 },
+        },
+        expectedPath: 'steps[0].retry.attempts',
+        expectedMessage: 'Step retry attempts must be at least 1 and at most 10',
+      },
+      {
+        scenario: 'retry.delayMs is negative',
+        step: {
+          name: 'fetch-data',
+          uses: '@cognipipe/node-http',
+          retry: { attempts: 1, delayMs: -1 },
+        },
+        expectedPath: 'steps[0].retry.delayMs',
+        expectedMessage: 'Step retry delay must be at least 0',
+      },
+      {
+        scenario: 'retry.backoff is invalid',
+        step: {
+          name: 'fetch-data',
+          uses: '@cognipipe/node-http',
+          retry: { attempts: 1, delayMs: 0, backoff: 'quadratic' },
+        },
+        expectedPath: 'steps[0].retry.backoff',
+        expectedMessage: 'Step retry backoff mode must be linear or exponential',
+      },
+      {
+        scenario: 'dependsOn references an undefined step',
+        step: { name: 'fetch-data', uses: '@cognipipe/node-http', dependsOn: ['missing-step'] },
+        expectedPath: 'steps[0].dependsOn[0]',
+        expectedMessage: 'which is not defined in this workflow',
+      },
+    ];
+
+    it.each(messageCases)(
+      '$scenario → "$expectedMessage"',
+      ({ step, expectedPath, expectedMessage }) => {
+        let thrown: unknown;
+        try {
+          validator.validate({ ...validWorkflow, steps: [step] });
+        } catch (err) {
+          thrown = err;
+        }
+
+        expect(isCogniPipeError(thrown)).toBe(true);
+        const err = thrown as CogniPipeError;
+        expect(err.code).toBe(COGNIPIPE_ERROR_CODES.WORKFLOW_VALIDATION_ERROR);
+        expect(err.message).toContain(expectedMessage);
+        expect(err.message.endsWith('.')).toBe(true);
+        expect(err.context).toMatchObject({ path: expectedPath });
+        expect(Object.keys(err.toJSON())).toEqual(['name', 'code', 'message', 'context']);
+      },
+    );
+  });
+
+  describe('received value bounding', () => {
+    it('truncates a very long received value in the message but keeps it whole in context', () => {
+      const longName = `1${'a'.repeat(9_999)}`;
+      const input = {
+        ...validWorkflow,
+        steps: [{ name: longName, uses: '@cognipipe/node-http' }],
+      };
+
+      let thrown: unknown;
+      try {
+        validator.validate(input);
+      } catch (err) {
+        thrown = err;
+      }
+
+      expect(isCogniPipeError(thrown)).toBe(true);
+      const err = thrown as CogniPipeError;
+      expect(err.code).toBe(COGNIPIPE_ERROR_CODES.WORKFLOW_VALIDATION_ERROR);
+      expect(err.message).toContain('…');
+      expect(err.message).not.toContain(longName);
+      expect(err.message.endsWith('.')).toBe(true);
+      expect(err.message.length).toBeLessThan(300);
+      expect(err.context).toEqual({ path: 'steps[0].name', received: longName });
+      expect(Object.keys(err.toJSON())).toEqual(['name', 'code', 'message', 'context']);
+      expect(err.toJSON().message).toBe(err.message);
+    });
+
+    it('does not truncate a short received value', () => {
+      const input = { ...validWorkflow, name: '' };
+
+      let thrown: unknown;
+      try {
+        validator.validate(input);
+      } catch (err) {
+        thrown = err;
+      }
+
+      const err = thrown as CogniPipeError;
+      expect(err.message).toContain('Received: ""');
+      expect(err.message).not.toContain('…');
     });
   });
 

@@ -723,6 +723,9 @@ describe('WorkflowExecutor', () => {
 
       expect(isCogniPipeError(thrown)).toBe(true);
       expect((thrown as { code: string }).code).toBe(COGNIPIPE_ERROR_CODES.CIRCULAR_DEPENDENCY);
+      expect((thrown as Error).message).toContain('circular dependency');
+      expect((thrown as Error).message).toContain('Reorganize the dependsOn graph');
+      expect((thrown as Error).message.endsWith('.')).toBe(true);
     });
 
     it('zero nodes are instantiated when a cycle is detected', async () => {

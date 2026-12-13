@@ -12,6 +12,17 @@ import { CogniPipeError } from '../errors/CogniPipeError.js';
 import { COGNIPIPE_ERROR_CODES } from '../errors/errorCodes.js';
 import { WorkflowConfigSchema } from './schemas.js';
 
+/** Maximum number of characters of an offending value echoed back in error messages. */
+const MAX_RECEIVED_LENGTH = 80;
+
+/**
+ * Bounds an echoed value so a huge invalid input cannot flood the error message.
+ * The full value is still available in `context.received`.
+ */
+function truncateReceived(value: string): string {
+  return value.length > MAX_RECEIVED_LENGTH ? `${value.slice(0, MAX_RECEIVED_LENGTH - 1)}…` : value;
+}
+
 /**
  * Validates raw parsed YAML/JSON against the WorkflowConfig schema.
  * Must be called before WorkflowExecutor receives any workflow input.
@@ -64,7 +75,8 @@ export class WorkflowValidator {
         raw,
       );
       const serialized = JSON.stringify(receivedValue);
-      const receivedStr = serialized !== undefined ? ` Received: ${serialized}` : '';
+      const receivedStr =
+        serialized !== undefined ? ` Received: ${truncateReceived(serialized)}.` : '';
 
       const pathLabel = path.length > 0 ? `"${path}"` : '"(root)"';
 
