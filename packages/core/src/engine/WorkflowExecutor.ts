@@ -373,7 +373,7 @@ export class WorkflowExecutor {
     const cycles = detectCycles(config.steps);
     if (cycles.length > 0) {
       throw new CogniPipeError(
-        `Workflow "${config.name}" has a circular dependency: ${cycles[0]}`,
+        `Workflow "${config.name}" has a circular dependency: ${cycles[0]}. Reorganize the dependsOn graph to eliminate the cycle.`,
         { code: COGNIPIPE_ERROR_CODES.CIRCULAR_DEPENDENCY, context: { cycles } },
       );
     }
@@ -605,6 +605,9 @@ export class WorkflowExecutor {
       startedAt: new Date(stepStartTime).toISOString(),
     });
 
+    // Remembered across retries: a later, cleaner failure cannot undo an earlier possible write.
+    let sawUnknownOutcome = false;
+
     try {
       // Config interpolation and beforeExecute() are inside this try block
       // because interpolation failures must propagate as STEP_EXECUTION_FAILED,
@@ -630,6 +633,7 @@ export class WorkflowExecutor {
           output = await node.execute(resolvedConfig, ctx);
           break;
         } catch (attemptErr) {
+          sawUnknownOutcome ||= isOutcomeUnknown(attemptErr);
           if (attemptIndex + 1 >= maxAttempts) {
             // Retries exhausted (or none configured) — rethrow so the
             // outer catch below handles continueOnError / STEP_EXECUTION_FAILED.
@@ -687,7 +691,8 @@ export class WorkflowExecutor {
       // decides whether to rethrow, so a fatal step's event always arrives
       // before run() rejects.
       // Only present when the node said the write may have taken effect — see isOutcomeUnknown().
-      const unknownOutcome = isOutcomeUnknown(error) ? ({ outcomeUnknown: true } as const) : {};
+      const unknownOutcome =
+        sawUnknownOutcome || isOutcomeUnknown(error) ? ({ outcomeUnknown: true } as const) : {};
 
       this.#emit('step:error', {
         runId,

@@ -75,7 +75,7 @@ export class WorkflowValidator {
       // Bound the echoed value: a rejected field can hold a secret or a large blob.
       const receivedValue = describeReceived(rawReceived);
       const serialized = JSON.stringify(receivedValue);
-      const receivedStr = serialized !== undefined ? ` Received: ${serialized}` : '';
+      const receivedStr = serialized !== undefined ? ` Received: ${serialized}.` : '';
 
       const pathLabel = path.length > 0 ? `"${path}"` : '"(root)"';
 

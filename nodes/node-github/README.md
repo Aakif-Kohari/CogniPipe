@@ -262,7 +262,8 @@ The node does not retry unless you opt in. Two mechanisms exist:
 
 - **`rateLimitPolicy`** (node config: `{ maxRetries, initialDelayMs, respectRetryAfter? }`) retries only
   responses GitHub documents as "wait, then retry": HTTP 429, and a 403 that carries `Retry-After` or names the
-  secondary rate limit. It backs off exponentially and honours `Retry-After` unless `respectRetryAfter: false`.
+  secondary rate limit. It backs off exponentially and honours `Retry-After` unless `respectRetryAfter: false`;
+  a secondary-limit response without `Retry-After` waits 60 seconds, as GitHub asks.
   A primary-quota 403 (`x-ratelimit-remaining: 0`, reset up to an hour away) is **not** retried. Nothing was
   performed on these responses, so this is safe for every action, including `create-comment` and `create-issue`.
 - **`retry:`** (step level) re-runs the whole call after any failure. `create-comment` is

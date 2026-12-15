@@ -1,5 +1,13 @@
 # @cognipipe/sdk
 
+## 0.2.7
+
+### Patch Changes
+
+- a482273: Make `CogniPipeError` messages more actionable.
+- Updated dependencies [a482273]
+  - @cognipipe/core@0.6.1
+
 ## 0.2.6
 
 ### Patch Changes

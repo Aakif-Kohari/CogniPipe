@@ -122,7 +122,7 @@ config:
 | Non-http(s) protocol       | A hop to `ftp:`, `file:`, `data:`, … is **refused**.                                                                                     |
 | Cross-origin credentials   | `Authorization`, `Cookie`, `Proxy-Authorization` and `X-Api-Key` are dropped as soon as a hop leaves the origin of the configured `url`. |
 | `303`                      | Becomes `GET`, body dropped (RFC 9110).                                                                                                  |
-| `301` / `302`              | An unsafe method becomes `GET`, body dropped. `GET` is preserved.                                                                        |
+| `301` / `302`              | `POST` becomes `GET`, body dropped. `GET`, `PUT`, `PATCH` and `DELETE` are preserved.                                                    |
 | `307` / `308`              | Method and body preserved.                                                                                                               |
 | Missing / invalid Location | Fails with `STEP_EXECUTION_FAILED`.                                                                                                      |
 

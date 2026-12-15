@@ -30,6 +30,9 @@ const REDACTED = '[redacted]';
 /** Bound for an error's `name` / `code`, which are labels rather than payloads. */
 const MAX_LABEL_CHARS = 64;
 
+/** `user:password@` at the start of a URL. Anchored, so matching stays linear on huge strings. */
+const URL_USERINFO = /^(\s*[a-z][a-z0-9+.-]*:\/\/)[^\s/?#]*@/i;
+
 /**
  * Truncates `value` to `maxChars`, appending a marker stating how much was hidden.
  * Values already within the bound are returned unchanged, so short scalars stay
@@ -74,10 +77,12 @@ export function excerpt(value: string, maxChars: number = MAX_RECEIVED_STRING_CH
 export function redactSecrets(text: string, secrets: readonly string[] = []): string {
   let out = text;
 
-  for (const secret of secrets) {
-    if (typeof secret !== 'string' || secret.length === 0) {
-      continue;
-    }
+  // Longest first: a secret contained in a longer one must not leave the rest of the longer one behind.
+  const ordered = secrets
+    .filter((secret): secret is string => typeof secret === 'string' && secret.length > 0)
+    .sort((a, b) => b.length - a.length);
+
+  for (const secret of ordered) {
     out = out.split(secret).join(REDACTED);
   }
 
@@ -115,6 +120,7 @@ export function boundedErrorText(
  * - Short strings, finite numbers and booleans pass through unchanged, so a message
  *   like `Received: 123` reads exactly as it did before.
  * - Long strings are excerpted to `maxChars`.
+ * - A string that starts with a URL containing `user:password@` has that part replaced.
  * - `NaN` / `Infinity` / `bigint` / `symbol` become strings (not JSON-serialisable).
  * - Arrays become `[Array(length=N)]`; other objects become `[ConstructorName]`
  *   (`[Object]` for plain and null-prototype objects). Contents are never copied.
@@ -142,15 +148,15 @@ export function describeReceived(
 
   switch (typeof value) {
     case 'string':
-      return excerpt(value, maxChars);
+      return excerpt(value.replace(URL_USERINFO, `$1${REDACTED}@`), maxChars);
     case 'number':
       return Number.isFinite(value) ? value : String(value);
     case 'boolean':
       return value;
     case 'bigint':
-      return `${value.toString()}n`;
+      return excerpt(`${value.toString()}n`, maxChars);
     case 'symbol':
-      return value.toString();
+      return excerpt(value.toString(), maxChars);
     case 'function':
       return '[function]';
     default:
@@ -172,7 +178,7 @@ export function describeReceived(
         ? ctor.name
         : 'Object';
 
-    return `[${name}]`;
+    return `[${excerpt(name, maxChars)}]`;
   } catch {
     // A revoked Proxy throws on any inspection, including Array.isArray().
     return '[uninspectable]';

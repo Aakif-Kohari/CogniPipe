@@ -246,18 +246,20 @@ describe.each(cases)('$name hardening', testCase => {
       expect(err.message).toContain('timed out');
     });
 
-    it('rethrows any other failure while reading an error body unchanged', async () => {
-      const readError = new Error('socket hang up');
+    it('keeps the HTTP status when the error body cannot be read', async () => {
       queueFetch(
         mockRes({
           status: 500,
           text: async () => {
-            throw readError;
+            throw new Error('socket hang up');
           },
         }),
       );
 
-      await expect(testCase.makeNode().execute(testCase.config, mockCtx)).rejects.toBe(readError);
+      const err = await failure(testCase);
+
+      expect(err.message).toContain('returned 500');
+      expect(err.context?.['outcomeUnknown']).toBe(true);
     });
 
     it('reports a timeout while reading a success body as a timeout', async () => {

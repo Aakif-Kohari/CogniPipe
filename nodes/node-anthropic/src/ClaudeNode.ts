@@ -15,6 +15,8 @@ import {
   COGNIPIPE_ERROR_CODES,
   boundedErrorText,
   describeReceived,
+  MAX_RECEIVED_STRING_CHARS,
+  OUTCOME_UNKNOWN_CONTEXT_KEY,
   sanitizeCause,
 } from '@cognipipe/core';
 import { URL } from 'node:url';
@@ -85,6 +87,12 @@ const DEFAULT_BASE_URL = 'https://api.anthropic.com/v1';
 const ANTHROPIC_API_VERSION = '2023-06-01';
 const DEFAULT_TIMEOUT_MS = 30_000;
 
+/**
+ * Marks a failure after the request was sent: the provider may have processed (and billed) it, so
+ * re-running the step can repeat the call.
+ */
+const UNKNOWN_OUTCOME = { [OUTCOME_UNKNOWN_CONTEXT_KEY]: true } as const;
+
 /** Joins baseUrl + endpoint without double slashes and without mangling query strings. */
 function buildEndpointUrl(baseUrl: string, endpoint: string): string {
   const url = new URL(baseUrl);
@@ -133,23 +141,21 @@ export class ClaudeNode extends BaseNode {
   async execute(config: NodeConfig, _ctx: IExecutionContext): Promise<AiNodeOutput> {
     const cfg = ClaudeConfigParser.parse(config);
 
-    // Operator policy (COGNIPIPE_ALLOWED_ENV_VARS), checked before the variable is even read.
-    assertCredentialEnvAllowed(cfg.apiKeyEnv, { nodeLabel: 'ClaudeNode', field: 'apiKeyEnv' });
-
-    const apiKey = process.env[cfg.apiKeyEnv];
-    if (!apiKey) {
-      throw new CogniPipeError(
-        `Environment variable "${cfg.apiKeyEnv}" is not set. ClaudeNode requires an Anthropic API key.`,
-        { code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID, context: { apiKeyEnv: cfg.apiKeyEnv } },
-      );
-    }
-
     const baseUrl = cfg.baseUrl ?? DEFAULT_BASE_URL;
 
-    if (new URL(baseUrl).protocol !== 'https:') {
+    const { protocol, username, password } = new URL(baseUrl);
+    if (username !== '' || password !== '') {
+      // The value is deliberately not echoed: it holds a credential.
       throw new CogniPipeError(
-        `ClaudeNode requires an https:// baseUrl to avoid sending the API key over cleartext. Got: "${baseUrl}". Insecure local gateways are not supported in v1.`,
-        { code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID, context: { baseUrl } },
+        'ClaudeNode baseUrl must not contain a username or password. Remove the "user:password@" part.',
+        { code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID },
+      );
+    }
+    if (protocol !== 'https:') {
+      // Only the protocol is echoed: the rest of the URL can carry a key in its query string.
+      throw new CogniPipeError(
+        `ClaudeNode requires an https:// baseUrl to avoid sending the API key over cleartext. Got protocol "${protocol}". Insecure local gateways are not supported in v1.`,
+        { code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID, context: { protocol } },
       );
     }
 
@@ -165,6 +171,17 @@ export class ClaudeNode extends BaseNode {
     }
 
     assertCredentialHostAllowed(baseUrl, { nodeLabel: 'ClaudeNode', field: 'baseUrl' });
+
+    // Operator policy (COGNIPIPE_ALLOWED_ENV_VARS), checked before the variable is even read.
+    assertCredentialEnvAllowed(cfg.apiKeyEnv, { nodeLabel: 'ClaudeNode', field: 'apiKeyEnv' });
+
+    const apiKey = process.env[cfg.apiKeyEnv];
+    if (!apiKey) {
+      throw new CogniPipeError(
+        `Environment variable "${cfg.apiKeyEnv}" is not set. ClaudeNode requires an Anthropic API key.`,
+        { code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID, context: { apiKeyEnv: cfg.apiKeyEnv } },
+      );
+    }
 
     const secrets = [apiKey];
     const startTime = Date.now();
@@ -208,7 +225,7 @@ export class ClaudeNode extends BaseNode {
               `Anthropic API request timed out after ${DEFAULT_TIMEOUT_MS}ms.`,
               {
                 code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-                context: { baseUrl, timeout: DEFAULT_TIMEOUT_MS },
+                context: { baseUrl, timeout: DEFAULT_TIMEOUT_MS, ...UNKNOWN_OUTCOME },
               },
             );
           }
@@ -216,6 +233,7 @@ export class ClaudeNode extends BaseNode {
             `Anthropic API request failed: ${boundedErrorText(err instanceof Error ? err.message : String(err), secrets)}`,
             {
               code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+              context: { ...UNKNOWN_OUTCOME },
               cause: sanitizeCause(err, secrets),
             },
           );
@@ -231,11 +249,12 @@ export class ClaudeNode extends BaseNode {
                 `Anthropic API request timed out after ${DEFAULT_TIMEOUT_MS}ms.`,
                 {
                   code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-                  context: { baseUrl, timeout: DEFAULT_TIMEOUT_MS },
+                  context: { baseUrl, timeout: DEFAULT_TIMEOUT_MS, ...UNKNOWN_OUTCOME },
                 },
               );
             }
-            throw err;
+            // The status is what matters (and a 429 must stay retryable), so carry on without the body.
+            errBody = '[response body could not be read]';
           }
 
           const message = `Anthropic API returned ${response.status}: ${boundedErrorText(errBody, secrets)}`;
@@ -245,7 +264,10 @@ export class ClaudeNode extends BaseNode {
           }
           throw new CogniPipeError(message, {
             code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-            context: { status: response.status },
+            context: {
+              status: response.status,
+              ...(response.status >= 500 ? UNKNOWN_OUTCOME : {}),
+            },
           });
         }
 
@@ -257,7 +279,7 @@ export class ClaudeNode extends BaseNode {
               `Anthropic API request timed out after ${DEFAULT_TIMEOUT_MS}ms.`,
               {
                 code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-                context: { baseUrl, timeout: DEFAULT_TIMEOUT_MS },
+                context: { baseUrl, timeout: DEFAULT_TIMEOUT_MS, ...UNKNOWN_OUTCOME },
               },
             );
           }
@@ -265,6 +287,7 @@ export class ClaudeNode extends BaseNode {
             `Anthropic API returned a response that could not be parsed as JSON: ${boundedErrorText(err instanceof Error ? err.message : String(err), secrets)}`,
             {
               code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+              context: { ...UNKNOWN_OUTCOME },
               cause: sanitizeCause(err, secrets),
             },
           );
@@ -293,7 +316,14 @@ export class ClaudeNode extends BaseNode {
         'Anthropic API returned an incomplete or malformed messages response.',
         {
           code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-          context: { body: describeReceived(rawData) },
+          context: {
+            // A bare JSON string is provider-controlled text that could echo the key.
+            body:
+              typeof rawData === 'string'
+                ? boundedErrorText(rawData, secrets, MAX_RECEIVED_STRING_CHARS)
+                : describeReceived(rawData),
+            ...UNKNOWN_OUTCOME,
+          },
         },
       );
     }

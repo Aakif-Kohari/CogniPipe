@@ -1,5 +1,12 @@
 # cognipipe
 
+## 0.1.11
+
+### Patch Changes
+
+- Updated dependencies [a482273]
+  - @cognipipe/core@0.6.1
+
 ## 0.1.10
 
 ### Patch Changes

@@ -20,7 +20,7 @@ jobs:
           script: |
             const title = 'chore(security): re-check ignored transitive vulnerability alerts';
 
-            const { data: open } = await github.rest.issues.listForRepo({
+            const open = await github.paginate(github.rest.issues.listForRepo, {
               owner: context.repo.owner,
               repo: context.repo.repo,
               state: 'open',

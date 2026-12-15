@@ -430,7 +430,7 @@ describe('SlackMessageNode', () => {
 
   describe('transport and response-shape failures (STEP_EXECUTION_FAILED)', () => {
     it('wraps a network failure and keeps the original error as .cause', async () => {
-      expect.assertions(3);
+      expect.assertions(4);
       const networkError = new Error('ECONNREFUSED');
       global.fetch = jest.fn().mockRejectedValue(networkError);
 
@@ -439,7 +439,9 @@ describe('SlackMessageNode', () => {
       } catch (err) {
         expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
         expect((err as CogniPipeError).message).toContain('ECONNREFUSED');
-        expect((err as CogniPipeError).cause).toBe(networkError);
+        // A sanitised copy, never the original object.
+        expect((err as CogniPipeError).cause).not.toBe(networkError);
+        expect((err as CogniPipeError).cause).toMatchObject({ message: networkError.message });
       }
     });
 
@@ -453,7 +455,7 @@ describe('SlackMessageNode', () => {
     });
 
     it('wraps a failure while reading the response body', async () => {
-      expect.assertions(2);
+      expect.assertions(3);
       const readError = new Error('socket hang up');
       global.fetch = jest.fn().mockResolvedValue({
         ok: true,
@@ -467,7 +469,9 @@ describe('SlackMessageNode', () => {
         await node.execute(baseConfig, mockCtx);
       } catch (err) {
         expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
-        expect((err as CogniPipeError).cause).toBe(readError);
+        // A sanitised copy, never the original object.
+        expect((err as CogniPipeError).cause).not.toBe(readError);
+        expect((err as CogniPipeError).cause).toMatchObject({ message: readError.message });
       }
     });
 
@@ -495,7 +499,7 @@ describe('SlackMessageNode', () => {
     });
 
     it('keeps the original abort error as .cause on timeout', async () => {
-      expect.assertions(2);
+      expect.assertions(3);
       jest.useFakeTimers();
       // A plain Error named AbortError: Jest runs tests in a separate VM realm, where a
       // DOMException is not `instanceof Error` — in real Node it is.
@@ -515,7 +519,9 @@ describe('SlackMessageNode', () => {
         await executePromise;
       } catch (err) {
         expect((err as CogniPipeError).message).toContain('timed out');
-        expect((err as CogniPipeError).cause).toBe(abortError);
+        // A sanitised copy, never the original object.
+        expect((err as CogniPipeError).cause).not.toBe(abortError);
+        expect((err as CogniPipeError).cause).toMatchObject({ message: abortError.message });
       }
     });
 
@@ -538,7 +544,7 @@ describe('SlackMessageNode', () => {
       } catch (err) {
         expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
         expect((err as CogniPipeError).message).toContain('proxy error');
-        expect((err as CogniPipeError).cause).toBeInstanceOf(SyntaxError);
+        expect((err as CogniPipeError).cause).toMatchObject({ name: 'SyntaxError' });
       }
     });
 
@@ -1074,7 +1080,7 @@ describe('SlackMessageNode', () => {
       });
 
       it('wraps a network failure and keeps the original error as .cause', async () => {
-        expect.assertions(2);
+        expect.assertions(3);
         const networkError = new Error('ECONNREFUSED');
         global.fetch = jest.fn().mockRejectedValue(networkError);
 
@@ -1082,7 +1088,9 @@ describe('SlackMessageNode', () => {
           await node.execute(threadConfig, mockCtx);
         } catch (err) {
           expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
-          expect((err as CogniPipeError).cause).toBe(networkError);
+          // A sanitised copy, never the original object.
+          expect((err as CogniPipeError).cause).not.toBe(networkError);
+          expect((err as CogniPipeError).cause).toMatchObject({ message: networkError.message });
         }
       });
     });

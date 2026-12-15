@@ -51,7 +51,9 @@ export class RateLimitError extends Error implements RateLimitAwareError {
     super(message);
     this.name = 'RateLimitError';
     if (typeof retryAfterHeader === 'string' && retryAfterHeader.length > 0) {
-      this.retryAfterHeader = retryAfterHeader;
+      // Non-enumerable: RetryManager can read it, but loggers that print a `.cause` chain skip the
+      // raw, provider-controlled header.
+      Object.defineProperty(this, 'retryAfterHeader', { value: retryAfterHeader });
     }
   }
 }
@@ -82,7 +84,9 @@ export function parseRetryAfter(headerValue: string): number | null {
   if (!headerValue) return null;
 
   if (DELAY_SECONDS_PATTERN.test(headerValue)) {
-    return Number(headerValue) * 1000;
+    const delayMs = Number(headerValue) * 1000;
+    // A very long digit string overflows to Infinity, which would make the retry sleep forever.
+    return Number.isSafeInteger(delayMs) ? delayMs : null;
   }
 
   if (IMF_FIXDATE_PATTERN.test(headerValue)) {

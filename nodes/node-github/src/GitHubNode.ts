@@ -605,7 +605,11 @@ async function githubRequest(options: GitHubRequestOptions): Promise<unknown> {
         const errBody = await response.text().catch(() => '');
         const httpError = buildHttpError(response, errBody, token, tokenEnv, repo);
         if (rateLimitPolicy !== undefined && isRetryableRateLimit(response, errBody)) {
-          throw new RateLimitError(httpError.message, response.headers.get('retry-after'));
+          // GitHub asks for at least a minute when a secondary limit names no wait of its own.
+          const retryAfter =
+            response.headers.get('retry-after') ??
+            (/secondary rate limit/i.test(errBody) ? '60' : null);
+          throw new RateLimitError(httpError.message, retryAfter);
         }
         // A 5xx may have been produced after GitHub had already created the thing.
         throw mayHaveActed && response.status >= 500 ? withUnknownOutcome(httpError) : httpError;

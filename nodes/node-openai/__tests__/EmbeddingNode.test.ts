@@ -32,6 +32,9 @@ describe('EmbeddingNode', () => {
   beforeEach(() => {
     node = new EmbeddingNode();
     process.env = { ...ORIGINAL_ENV, OPENAI_API_KEY: 'test-key-123' };
+    // A developer's own allow-lists must not change what these tests see.
+    delete process.env['COGNIPIPE_ALLOWED_ENV_VARS'];
+    delete process.env['COGNIPIPE_ALLOWED_HOSTS'];
     jest.resetAllMocks();
   });
 
@@ -266,7 +269,7 @@ describe('EmbeddingNode', () => {
     });
   });
 
-  it('propagates non-abort response text read failures on non-2xx', async () => {
+  it('keeps the HTTP status when a non-2xx body cannot be read', async () => {
     global.fetch = jest.fn().mockResolvedValue({
       ok: false,
       status: 500,
@@ -276,7 +279,9 @@ describe('EmbeddingNode', () => {
       },
     } as unknown as Response);
 
-    await expect(node.execute(baseConfig, mockCtx)).rejects.toThrow('body read failed');
+    await expect(node.execute(baseConfig, mockCtx)).rejects.toThrow(
+      'returned 500: [response body could not be read]',
+    );
   });
 
   it('throws CogniPipeError(STEP_EXECUTION_FAILED) when the response body is malformed', async () => {

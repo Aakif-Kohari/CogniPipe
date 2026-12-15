@@ -167,3 +167,31 @@ describe('WorkflowExecutor outcomeUnknown', () => {
     expect(Object.hasOwn(errorEvent?.payload ?? {}, 'outcomeUnknown')).toBe(false);
   });
 });
+
+describe('WorkflowExecutor outcomeUnknown across retries', () => {
+  it('keeps the flag when an earlier attempt set it and the last one did not', async () => {
+    let attempts = 0;
+    class FlakyWrite implements IBaseNode {
+      async execute(_config: NodeConfig, _ctx: IExecutionContext): Promise<NodeOutput> {
+        attempts += 1;
+        throw attempts === 1 ? unknownOutcomeError() : new Error('rejected');
+      }
+    }
+    const registry = new NodeRegistry();
+    registry.register('@cognipipe/node-flaky', FlakyWrite);
+
+    const result = await new WorkflowExecutor(registry).run(
+      buildWorkflow([
+        {
+          name: 'write',
+          uses: '@cognipipe/node-flaky',
+          config: {},
+          continueOnError: true,
+          retry: { attempts: 2, delayMs: 0 },
+        },
+      ]),
+    );
+
+    expect(at(result.stepErrors, 0).outcomeUnknown).toBe(true);
+  });
+});

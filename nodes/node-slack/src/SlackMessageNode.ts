@@ -24,6 +24,7 @@ import {
   MAX_ERROR_TEXT_CHARS,
   OUTCOME_UNKNOWN_CONTEXT_KEY,
   excerpt,
+  sanitizeCause,
 } from '@cognipipe/core';
 import { URL } from 'node:url';
 import { z } from 'zod';
@@ -222,7 +223,8 @@ function getSlackErrorHint(error: string, tokenEnv: string, needed?: string): st
 
 /** Maps a failure of `fetch()` or of reading the response body to a CogniPipeError. */
 function toRequestError(err: unknown, signal: AbortSignal, token: string): CogniPipeError {
-  const cause = err instanceof Error ? err : undefined;
+  // A sanitised copy: the original error can carry the token, and loggers print the whole chain.
+  const cause = sanitizeCause(err, [token]);
 
   if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
     return new CogniPipeError(`Slack API request timed out after ${DEFAULT_TIMEOUT_MS}ms.`, {
@@ -282,6 +284,24 @@ async function sendChatPostMessage(
   cfg: SharedSlackConfig,
   extra: ExtraRequestFields,
 ): Promise<SlackPostResult> {
+  const baseUrl = cfg.baseUrl ?? DEFAULT_BASE_URL;
+  const { protocol, username, password } = new URL(baseUrl);
+  if (username !== '' || password !== '') {
+    // The value is deliberately not echoed: it holds a credential.
+    throw new CogniPipeError(
+      'SlackMessageNode baseUrl must not contain a username or password. Remove the "user:password@" part.',
+      { code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID },
+    );
+  }
+  if (protocol !== 'https:') {
+    throw new CogniPipeError(
+      `SlackMessageNode requires an https:// baseUrl to avoid sending the bot token over cleartext. Got protocol "${protocol}".`,
+      { code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID, context: { protocol } },
+    );
+  }
+
+  assertCredentialHostAllowed(baseUrl, { nodeLabel: 'SlackMessageNode', field: 'baseUrl' });
+
   // Operator policy (COGNIPIPE_ALLOWED_ENV_VARS), checked before the variable is even read.
   assertCredentialEnvAllowed(cfg.tokenEnv, { nodeLabel: 'SlackMessageNode', field: 'tokenEnv' });
 
@@ -292,17 +312,6 @@ async function sendChatPostMessage(
       { code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID, context: { tokenEnv: cfg.tokenEnv } },
     );
   }
-
-  const baseUrl = cfg.baseUrl ?? DEFAULT_BASE_URL;
-  const { protocol } = new URL(baseUrl);
-  if (protocol !== 'https:') {
-    throw new CogniPipeError(
-      `SlackMessageNode requires an https:// baseUrl to avoid sending the bot token over cleartext. Got protocol "${protocol}".`,
-      { code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID, context: { protocol } },
-    );
-  }
-
-  assertCredentialHostAllowed(baseUrl, { nodeLabel: 'SlackMessageNode', field: 'baseUrl' });
 
   /** One HTTP exchange. A retry (opt-in rateLimitPolicy) gets a fresh controller and deadline. */
   const exchange = async (): Promise<{ response: Response; responseText: string }> => {
@@ -333,10 +342,18 @@ async function sendChatPostMessage(
           redirect: 'error',
           signal: controller.signal,
         });
+      } catch (err) {
+        throw toRequestError(err, controller.signal, token);
+      }
+      try {
         // Read the body while the timeout is still armed so a stalled body can't hang the step.
         responseText = await response.text();
       } catch (err) {
-        throw toRequestError(err, controller.signal, token);
+        // On an error status the status already says what happened (and a 429 must stay retryable).
+        if (response.ok || controller.signal.aborted) {
+          throw toRequestError(err, controller.signal, token);
+        }
+        responseText = '[response body could not be read]';
       }
     } finally {
       clearTimeout(timeoutId);
@@ -385,7 +402,7 @@ async function sendChatPostMessage(
       {
         code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
         context: { status: response.status, ...UNKNOWN_OUTCOME },
-        cause: err instanceof Error ? err : undefined,
+        cause: sanitizeCause(err, [token]),
       },
     );
   }

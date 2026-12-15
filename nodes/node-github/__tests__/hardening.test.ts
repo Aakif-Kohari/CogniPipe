@@ -221,14 +221,14 @@ describe('GitHubNode rateLimitPolicy', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('retries a secondary-rate-limit 403 without any header, using exponential backoff', async () => {
+  it('waits a minute before retrying a secondary-rate-limit 403 that names no wait', async () => {
     const fetchMock = queueFetch(
       res({ message: 'You have exceeded a secondary rate limit.' }, { status: 403 }),
       res([]),
     );
 
     const pending = new GitHubNode().execute(withPolicy, mockCtx);
-    await jest.advanceTimersByTimeAsync(99);
+    await jest.advanceTimersByTimeAsync(59_999);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     await jest.advanceTimersByTimeAsync(1);
 

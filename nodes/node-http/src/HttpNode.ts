@@ -62,6 +62,15 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 /** Headers that carry credentials and must never leave the configured origin. */
 const CREDENTIAL_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization', 'x-api-key']);
 
+/** Headers that describe a request body, dropped when a redirect drops the body. */
+const BODY_HEADERS = new Set([
+  'content-type',
+  'content-length',
+  'content-encoding',
+  'content-language',
+  'content-location',
+]);
+
 /** Shortest scheme-stripped credential worth redacting on its own (avoids blanking common letters). */
 const MIN_BARE_SECRET_CHARS = 8;
 
@@ -91,6 +100,13 @@ function isRedirect(status: number): boolean {
 function withoutCredentialHeaders(headers: Record<string, string>): Record<string, string> {
   return Object.fromEntries(
     Object.entries(headers).filter(([name]) => !CREDENTIAL_HEADERS.has(name.toLowerCase())),
+  );
+}
+
+/** Drops body-describing headers, case-insensitively, once a redirect has turned a write into GET. */
+function withoutBodyHeaders(headers: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(headers).filter(([name]) => !BODY_HEADERS.has(name.toLowerCase())),
   );
 }
 
@@ -139,8 +155,8 @@ function discardBody(response: Response): void {
  * - a hop to any non-http(s) protocol is refused;
  * - `Authorization`, `Cookie`, `Proxy-Authorization` and `X-Api-Key` are dropped
  *   as soon as a hop leaves the origin of the configured `url`;
- * - `303` (and `301`/`302` for an unsafe method) become `GET` with no body,
- *   while `307`/`308` preserve the method and body;
+ * - `303` (and `301`/`302` after a `POST`) become `GET` with no body or body headers, while
+ *   `307`/`308`, and `301`/`302` after `PUT`/`PATCH`/`DELETE`, preserve the method and body;
  * - when the operator sets `COGNIPIPE_ALLOWED_HOSTS`, a hop to a host outside it is refused.
  *
  * Host allow-list: unset or blank means no restriction. When set (comma-separated; `*.example.com`
@@ -287,13 +303,12 @@ export class HttpNode extends BaseNode {
           requestHeaders = withoutCredentialHeaders(requestHeaders);
         }
 
-        // RFC 9110: 303 always becomes GET; 301/302 turn an unsafe method into GET.
+        // As in the Fetch standard: 303 turns any write into GET, 301/302 only turn POST into GET.
         if (
-          received.status === 303 ||
-          ((received.status === 301 || received.status === 302) &&
-            requestMethod !== 'GET' &&
-            requestMethod !== 'HEAD')
+          (received.status === 303 && requestMethod !== 'GET') ||
+          ((received.status === 301 || received.status === 302) && requestMethod === 'POST')
         ) {
+          requestHeaders = withoutBodyHeaders(requestHeaders);
           requestMethod = 'GET';
           requestBody = undefined;
         }
