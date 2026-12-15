@@ -333,7 +333,11 @@ export class ClaudeNode extends BaseNode {
           context: {
             blockTypes: data.content
               .slice(0, 10)
-              .map(block => boundedErrorText(String(block.type), secrets, 40)),
+              .map(block =>
+                typeof block.type === 'string'
+                  ? boundedErrorText(block.type, secrets, 40)
+                  : '[non-string type]',
+              ),
           },
         },
       );

@@ -248,6 +248,23 @@ describe.each(cases)('$name hardening', testCase => {
       expect(err.context?.['outcomeUnknown']).toBeUndefined();
     });
 
+    it('does not throw on a malformed block type while describing a response with no text block', async () => {
+      queueFetch(
+        mockRes({
+          body: {
+            content: [{ type: { toString: 0 } }, { type: 'tool_use' }],
+            model: 'claude-sonnet-5',
+            usage: { input_tokens: 1, output_tokens: 1 },
+          },
+        }),
+      );
+
+      const err = await failure(testCase);
+
+      expect(err.code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+      expect(err.context?.['blockTypes']).toEqual(['[non-string type]', 'tool_use']);
+    });
+
     it('keeps the HTTP status when the error body cannot be read', async () => {
       queueFetch(
         mockRes({

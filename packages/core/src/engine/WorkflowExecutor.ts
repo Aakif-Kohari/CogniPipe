@@ -38,7 +38,12 @@ import { detectCycles } from './dag.js';
 import { CogniPipeError } from '../errors/CogniPipeError.js';
 import { COGNIPIPE_ERROR_CODES } from '../errors/errorCodes.js';
 import { isOutcomeUnknown } from '../errors/outcomeUnknown.js';
-import { excerpt } from '../errors/redaction.js';
+import { describeReceived } from '../errors/redaction.js';
+
+/** Redacted (URL credentials) and bounded (80 characters) copy of a workflow-file string for a diagnostic. */
+function safeText(value: string): string {
+  return String(describeReceived(value));
+}
 
 /**
  * Details of a step that failed but was allowed to continue because
@@ -361,8 +366,8 @@ export class WorkflowExecutor {
     for (const step of config.steps) {
       if (!this.#registry.has(step.uses)) {
         // The workflow file is untrusted: bound what is echoed so a huge `uses` cannot flood logs.
-        const stepName = excerpt(step.name);
-        const uses = excerpt(step.uses);
+        const stepName = safeText(step.name);
+        const uses = safeText(step.uses);
         throw new CogniPipeError(
           `Step "${stepName}" uses "${uses}", which is not registered in the NodeRegistry. ` +
             `Register it with registry.register('${uses}', YourNodeClass) before running the workflow.`,
@@ -377,10 +382,10 @@ export class WorkflowExecutor {
     const cycles = detectCycles(config.steps);
     if (cycles.length > 0) {
       throw new CogniPipeError(
-        `Workflow "${excerpt(config.name)}" has a circular dependency: ${excerpt(String(cycles[0]), 200)}. Reorganize the dependsOn graph to eliminate the cycle.`,
+        `Workflow "${safeText(config.name)}" has a circular dependency: ${safeText(String(cycles[0]))}. Reorganize the dependsOn graph to eliminate the cycle.`,
         {
           code: COGNIPIPE_ERROR_CODES.CIRCULAR_DEPENDENCY,
-          context: { cycles: cycles.map(cycle => excerpt(cycle, 200)) },
+          context: { cycles: cycles.map(safeText) },
         },
       );
     }

@@ -62,6 +62,11 @@ export default [
     },
   },
   {
+    // Root-level CommonJS helpers (e.g. jest.env-isolation.cjs) run in Node.
+    files: ['**/*.cjs'],
+    languageOptions: { globals: nodeGlobals },
+  },
+  {
     files: ['apps/**/*.ts'],
     languageOptions: { globals: nodeGlobals },
   },

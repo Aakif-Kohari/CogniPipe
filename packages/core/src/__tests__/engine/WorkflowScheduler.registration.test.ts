@@ -118,3 +118,45 @@ describe('WorkflowExecutor.assertRunnable() — bounded diagnostics', () => {
     expect(String(err.context?.['uses']).length).toBeLessThan(150);
   });
 });
+
+describe('WorkflowExecutor.assertRunnable() — credentials and long names in diagnostics', () => {
+  it('masks URL credentials in `uses` in both the message and the context', () => {
+    const executor = new WorkflowExecutor(new NodeRegistry());
+
+    let thrown: unknown;
+    try {
+      executor.assertRunnable({
+        name: 'wf',
+        version: '1.0.0',
+        steps: [{ name: 'a', uses: 'https://alice:hunter2@example.invalid/x', config: {} }],
+      });
+    } catch (err) {
+      thrown = err;
+    }
+
+    const err = thrown as CogniPipeError;
+    expect(JSON.stringify([err.message, err.context])).not.toContain('hunter2');
+  });
+
+  it('bounds a long step name in a cycle diagnostic to 80 characters', () => {
+    const registry = new NodeRegistry();
+    registry.register('@cognipipe/node-echo', EchoNode);
+    const name = 'a'.repeat(150);
+
+    let thrown: unknown;
+    try {
+      new WorkflowExecutor(registry).assertRunnable({
+        name: 'wf',
+        version: '1.0.0',
+        steps: [{ name, uses: '@cognipipe/node-echo', config: {}, dependsOn: [name] }],
+      });
+    } catch (err) {
+      thrown = err;
+    }
+
+    const err = thrown as CogniPipeError;
+    expect(err.code).toBe(COGNIPIPE_ERROR_CODES.CIRCULAR_DEPENDENCY);
+    expect(err.message).not.toContain('a'.repeat(100));
+    expect(JSON.stringify(err.context)).not.toContain('a'.repeat(100));
+  });
+});
