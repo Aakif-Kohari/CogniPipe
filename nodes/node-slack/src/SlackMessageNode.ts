@@ -349,8 +349,9 @@ async function sendChatPostMessage(
         // Read the body while the timeout is still armed so a stalled body can't hang the step.
         responseText = await response.text();
       } catch (err) {
-        // On an error status the status already says what happened (and a 429 must stay retryable).
-        if (response.ok || controller.signal.aborted) {
+        // On an error status the status already says what happened (a 429 must stay retryable, a
+        // 401 is a definite rejection), even if the body then stalled until the timeout.
+        if (response.ok) {
           throw toRequestError(err, controller.signal, token);
         }
         responseText = '[response body could not be read]';

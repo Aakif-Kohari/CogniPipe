@@ -231,10 +231,10 @@ describe.each(cases)('$name hardening', testCase => {
       expect(err.context?.['body']).toBe('[Object]');
     });
 
-    it('reports a timeout while reading an error body as a timeout, not a raw abort', async () => {
+    it('keeps the HTTP status when the error body stalls until the timeout', async () => {
       queueFetch(
         mockRes({
-          status: 500,
+          status: 401,
           text: async () => {
             throw new DOMException('Aborted', 'AbortError');
           },
@@ -243,7 +243,9 @@ describe.each(cases)('$name hardening', testCase => {
 
       const err = await failure(testCase);
 
-      expect(err.message).toContain('timed out');
+      expect(err.message).toContain('returned 401');
+      // The provider answered with a definite rejection, so a re-run cannot repeat a write.
+      expect(err.context?.['outcomeUnknown']).toBeUndefined();
     });
 
     it('keeps the HTTP status when the error body cannot be read', async () => {
@@ -295,7 +297,9 @@ describe.each(cases)('$name hardening', testCase => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
       await jest.advanceTimersByTimeAsync(1);
       expect(fetchMock).toHaveBeenCalledTimes(2);
-      await jest.advanceTimersByTimeAsync(2_000);
+      await jest.advanceTimersByTimeAsync(1_999);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await jest.advanceTimersByTimeAsync(1);
 
       const result = await pending;
       expect(fetchMock).toHaveBeenCalledTimes(3);

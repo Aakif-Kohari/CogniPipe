@@ -19,4 +19,12 @@ describe('redaction edge cases', () => {
       expect(String(describeReceived(value)).length).toBeLessThan(130);
     }
   });
+
+  it('does not echo an arbitrary length reported by an array Proxy', () => {
+    const hostile = new Proxy([], {
+      get: (target, key) => (key === 'length' ? 'X'.repeat(10_000) : Reflect.get(target, key)),
+    });
+
+    expect(describeReceived(hostile)).toBe('[Array]');
+  });
 });

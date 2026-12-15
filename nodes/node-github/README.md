@@ -254,7 +254,7 @@ message, `context` or `.cause`, and any response text echoed into a message is t
 | Network failure or request timeout (30 s) — a sanitized copy of the original error (message redacted, error `code` kept) is attached as `.cause`                                                                                                                                                                                                                                     | `STEP_EXECUTION_FAILED` |
 | A body that is not JSON, or a success body missing fields this node relies on ("incomplete response")                                                                                                                                                                                                                                                                                | `STEP_EXECUTION_FAILED` |
 
-Rate-limit and 5xx responses are surfaced immediately unless you set `rateLimitPolicy` (see [Retries and duplicates](#retries-and-duplicates)).
+A 5xx response is always surfaced immediately. Rate-limit responses (429, and the 403 cases described there) are surfaced immediately unless you set `rateLimitPolicy` (see [Retries and duplicates](#retries-and-duplicates)).
 
 ### Retries and duplicates
 
@@ -263,7 +263,7 @@ The node does not retry unless you opt in. Two mechanisms exist:
 - **`rateLimitPolicy`** (node config: `{ maxRetries, initialDelayMs, respectRetryAfter? }`) retries only
   responses GitHub documents as "wait, then retry": HTTP 429, and a 403 that carries `Retry-After` or names the
   secondary rate limit. It backs off exponentially and honours `Retry-After` unless `respectRetryAfter: false`;
-  a secondary-limit response without `Retry-After` waits 60 seconds, as GitHub asks.
+  a secondary-limit response without `Retry-After` waits 60 seconds, as GitHub asks (`respectRetryAfter: false` turns this wait off too).
   A primary-quota 403 (`x-ratelimit-remaining: 0`, reset up to an hour away) is **not** retried. Nothing was
   performed on these responses, so this is safe for every action, including `create-comment` and `create-issue`.
 - **`retry:`** (step level) re-runs the whole call after any failure. `create-comment` is

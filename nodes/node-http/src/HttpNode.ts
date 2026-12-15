@@ -71,6 +71,9 @@ const BODY_HEADERS = new Set([
   'content-location',
 ]);
 
+/** Longest redirect scheme echoed into an error (it comes from the server's Location header). */
+const MAX_ECHOED_PROTOCOL_CHARS = 40;
+
 /** Shortest scheme-stripped credential worth redacting on its own (avoids blanking common letters). */
 const MIN_BARE_SECRET_CHARS = 8;
 
@@ -196,6 +199,10 @@ export class HttpNode extends BaseNode {
     // the moment fetch() is called the server may act, even if no response ever arrives.
     let writeDispatched = false;
 
+    // True once the server has answered with a 4xx: a definite rejection, so a body that then fails
+    // to decode (e.g. a 429 labelled JSON that is not) must not be reported as an unknown outcome.
+    let rejectedByServer = false;
+
     try {
       const initial = new URL(url);
       const initialOrigin = initial.origin;
@@ -267,11 +274,13 @@ export class HttpNode extends BaseNode {
         }
 
         if (next.protocol !== 'http:' && next.protocol !== 'https:') {
+          // The scheme comes from the server's Location header, so it is bounded and redacted too.
+          const protocol = boundedErrorText(next.protocol, secrets, MAX_ECHOED_PROTOCOL_CHARS);
           throw new CogniPipeError(
-            `HTTP request to "${url}" was redirected to the unsupported protocol "${next.protocol}". Only http and https redirects are followed.`,
+            `HTTP request to "${url}" was redirected to the unsupported protocol "${protocol}". Only http and https redirects are followed.`,
             {
               code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-              context: { url, method, protocol: next.protocol },
+              context: { url, method, protocol },
             },
           );
         }
@@ -325,6 +334,8 @@ export class HttpNode extends BaseNode {
         });
       }
 
+      rejectedByServer = response.status >= 400 && response.status < 500;
+
       const contentType = response.headers.get('content-type') ?? '';
       const parsedBody: unknown = contentType.includes('application/json')
         ? await response.json()
@@ -340,7 +351,8 @@ export class HttpNode extends BaseNode {
     } catch (err) {
       // Only for a write whose request went out: the server may have acted even though no usable
       // response came back. (A redirect-policy refusal below is not flagged: the server did answer.)
-      const unknownOutcome = writeDispatched ? { [OUTCOME_UNKNOWN_CONTEXT_KEY]: true } : {};
+      const unknownOutcome =
+        writeDispatched && !rejectedByServer ? { [OUTCOME_UNKNOWN_CONTEXT_KEY]: true } : {};
 
       // AbortController fires a DOMException with name 'AbortError' on timeout
       if (err instanceof DOMException && err.name === 'AbortError') {

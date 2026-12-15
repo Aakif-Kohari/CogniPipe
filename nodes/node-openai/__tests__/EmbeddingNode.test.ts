@@ -253,7 +253,7 @@ describe('EmbeddingNode', () => {
     });
   });
 
-  it('throws CogniPipeError(STEP_EXECUTION_FAILED) when response text read is aborted on non-2xx', async () => {
+  it('throws CogniPipeError(STEP_EXECUTION_FAILED) with the HTTP status when response text read is aborted on non-2xx', async () => {
     global.fetch = jest.fn().mockResolvedValue({
       ok: false,
       status: 500,
@@ -263,9 +263,10 @@ describe('EmbeddingNode', () => {
       },
     } as unknown as Response);
 
+    // The status is known, so it is reported instead of a bare timeout.
     await expect(node.execute(baseConfig, mockCtx)).rejects.toMatchObject({
       code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-      message: expect.stringContaining('timed out'),
+      message: expect.stringContaining('returned 500'),
     });
   });
 

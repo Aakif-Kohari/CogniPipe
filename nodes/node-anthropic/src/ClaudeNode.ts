@@ -243,17 +243,9 @@ export class ClaudeNode extends BaseNode {
           let errBody: string;
           try {
             errBody = await response.text();
-          } catch (err) {
-            if (err instanceof DOMException && err.name === 'AbortError') {
-              throw new CogniPipeError(
-                `Anthropic API request timed out after ${DEFAULT_TIMEOUT_MS}ms.`,
-                {
-                  code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-                  context: { baseUrl, timeout: DEFAULT_TIMEOUT_MS, ...UNKNOWN_OUTCOME },
-                },
-              );
-            }
-            // The status is what matters (and a 429 must stay retryable), so carry on without the body.
+          } catch {
+            // The status is what matters: a 429 must stay retryable and a 401 is a definite
+            // rejection, even when the body then failed or stalled until the timeout.
             errBody = '[response body could not be read]';
           }
 
@@ -337,7 +329,12 @@ export class ClaudeNode extends BaseNode {
         'Anthropic API returned no text content block (the response may contain only tool-use or refusal blocks).',
         {
           code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-          context: { blockTypes: data.content.map(block => block.type) },
+          // Provider-controlled strings: bounded, and capped in number.
+          context: {
+            blockTypes: data.content
+              .slice(0, 10)
+              .map(block => boundedErrorText(String(block.type), secrets, 40)),
+          },
         },
       );
     }

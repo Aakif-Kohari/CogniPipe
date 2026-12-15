@@ -27,8 +27,9 @@ export interface ConfigDefinition<T> {
    * @throws {CogniPipeError} NODE_CONFIG_INVALID if validation fails.
    *   Error message identifies the first failing field, using the same path format
    *   as WorkflowValidator. `context.received` holds a bounded description of the
-   *   rejected value — never the raw value itself — so a config carrying a secret
-   *   or a large piped-in blob cannot be dumped into logs by the CLI's error printer.
+   *   rejected value: long strings are cut, objects and arrays become a type summary and
+   *   URL credentials are masked, so a large piped-in blob cannot be dumped into logs by
+   *   the CLI's error printer. A short sensitive scalar is still echoed.
    */
   parse(raw: unknown): T;
   /**

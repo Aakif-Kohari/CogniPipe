@@ -60,6 +60,22 @@ describe('SlackMessageNode transport hardening', () => {
     expect(err.context).toEqual({ status: 401 });
   });
 
+  it('keeps a 401 a 401 when its body stalls until the timeout', async () => {
+    global.fetch = jest.fn<typeof fetch>().mockResolvedValue({
+      ok: false,
+      status: 401,
+      headers: new Headers(),
+      text: async () => {
+        throw new DOMException('Aborted', 'AbortError');
+      },
+    } as unknown as Response);
+
+    const err = await failure();
+
+    expect(err.message).toContain('returned 401');
+    expect(err.context).toEqual({ status: 401 });
+  });
+
   it('retries a 429 whose body cannot be read', async () => {
     global.fetch = jest.fn<typeof fetch>().mockResolvedValue(unreadable(429));
 

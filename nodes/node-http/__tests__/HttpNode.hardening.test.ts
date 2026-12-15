@@ -58,12 +58,12 @@ function redirectResponse(status: number, location: string): Response {
   } as unknown as Response;
 }
 
-/** A 200 whose body claims to be JSON but cannot be parsed. */
-function brokenJsonResponse(): Response {
+/** A response whose body claims to be JSON but cannot be parsed. */
+function brokenJsonResponse(status = 200): Response {
   return {
-    status: 200,
-    statusText: 'OK',
-    ok: true,
+    status,
+    statusText: status === 200 ? 'OK' : 'Error',
+    ok: status >= 200 && status < 300,
     headers: new Headers({ 'content-type': 'application/json' }),
     json: jest.fn(async () => {
       throw new SyntaxError('Unexpected end of JSON input');
@@ -246,5 +246,54 @@ describe('HttpNode outcome-unknown flag', () => {
     );
 
     expect(isOutcomeUnknown(err)).toBe(false);
+  });
+});
+
+describe('HttpNode answered rejections and echoed redirect schemes', () => {
+  it.each([400, 429])(
+    'does not flag a POST the server rejected with a %i whose JSON body cannot be parsed',
+    async status => {
+      mockFetch.mockResolvedValueOnce(brokenJsonResponse(status));
+
+      const err = await thrownError(() =>
+        new HttpNode().execute(
+          { url: 'https://api.example.com/items', method: 'POST' },
+          mockContext,
+        ),
+      );
+
+      expect(isOutcomeUnknown(err)).toBe(false);
+    },
+  );
+
+  it('still flags a POST answered with a 5xx whose JSON body cannot be parsed', async () => {
+    mockFetch.mockResolvedValueOnce(brokenJsonResponse(502));
+
+    const err = await thrownError(() =>
+      new HttpNode().execute({ url: 'https://api.example.com/items', method: 'POST' }, mockContext),
+    );
+
+    expect(isOutcomeUnknown(err)).toBe(true);
+  });
+
+  it('bounds and redacts the scheme of a redirect to an unsupported protocol', async () => {
+    mockFetch.mockResolvedValueOnce(
+      redirectResponse(302, `supersecrettokenvalue${'a'.repeat(300)}:/x`),
+    );
+
+    const err = await thrownError(() =>
+      new HttpNode().execute(
+        {
+          url: 'https://api.example.com/start',
+          headers: { Authorization: 'Bearer supersecrettokenvalue' },
+        },
+        mockContext,
+      ),
+    );
+
+    expect(err.message).toContain('unsupported protocol');
+    expect(err.message).not.toContain('supersecrettokenvalue');
+    expect(err.message.length).toBeLessThan(400);
+    expect(String(err.context?.['protocol']).length).toBeLessThan(120);
   });
 });

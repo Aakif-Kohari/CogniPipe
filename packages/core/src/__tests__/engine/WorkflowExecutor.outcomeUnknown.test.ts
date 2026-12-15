@@ -61,9 +61,9 @@ function recordAll(
     type: ExecutionEventName;
     payload: ExecutionEventMap[ExecutionEventName];
   }> = [];
-  executor.on('step:start', payload => events.push({ type: 'step:start', payload }));
-  executor.on('step:complete', payload => events.push({ type: 'step:complete', payload }));
-  executor.on('step:error', payload => events.push({ type: 'step:error', payload }));
+  executor.on('step:start', payload => void events.push({ type: 'step:start', payload }));
+  executor.on('step:complete', payload => void events.push({ type: 'step:complete', payload }));
+  executor.on('step:error', payload => void events.push({ type: 'step:error', payload }));
   return events;
 }
 

@@ -27,8 +27,9 @@ export const OUTCOME_UNKNOWN_CONTEXT_KEY = 'outcomeUnknown';
  *
  * @example
  * ```typescript
- * executor.on('step:error', ({ stepName, error }) => {
- *   if (isOutcomeUnknown(error)) {
+ * // The event's own flag also covers an earlier retry attempt; isOutcomeUnknown() inspects one error.
+ * executor.on('step:error', ({ stepName, outcomeUnknown }) => {
+ *   if (outcomeUnknown) {
  *     console.warn(`"${stepName}" may have taken effect — check before re-running it.`);
  *   }
  * });

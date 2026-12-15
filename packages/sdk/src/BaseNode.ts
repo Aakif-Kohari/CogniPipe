@@ -85,8 +85,9 @@ export abstract class BaseNode implements IBaseNode {
    *
    * Uses the same path-formatting convention as WorkflowValidator so that all
    * validation errors across the engine look identical, and the same
-   * {@link describeReceived} bound on `context.received` so a rejected config
-   * value can never dump a secret or a large blob into logs.
+   * {@link describeReceived} bound on `context.received`: long strings are cut,
+   * objects become a type summary and URL credentials are masked. A short sensitive scalar is
+   * still echoed, so never rely on this to hide a secret.
    *
    * @param schema - Zod schema describing the node's config shape.
    * @param raw - The raw config from the workflow step.

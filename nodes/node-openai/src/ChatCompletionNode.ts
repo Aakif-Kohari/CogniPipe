@@ -220,17 +220,9 @@ export class ChatCompletionNode extends BaseNode {
           let errBody: string;
           try {
             errBody = await response.text();
-          } catch (err) {
-            if (err instanceof DOMException && err.name === 'AbortError') {
-              throw new CogniPipeError(
-                `OpenAI API request timed out after ${DEFAULT_TIMEOUT_MS}ms.`,
-                {
-                  code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-                  context: { baseUrl, timeout: DEFAULT_TIMEOUT_MS, ...UNKNOWN_OUTCOME },
-                },
-              );
-            }
-            // The status is what matters (and a 429 must stay retryable), so carry on without the body.
+          } catch {
+            // The status is what matters: a 429 must stay retryable and a 401 is a definite
+            // rejection, even when the body then failed or stalled until the timeout.
             errBody = '[response body could not be read]';
           }
 

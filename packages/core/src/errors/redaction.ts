@@ -165,7 +165,11 @@ export function describeReceived(
 
   try {
     if (Array.isArray(value)) {
-      return `[Array(length=${value.length})]`;
+      // A hostile Proxy can report any `length`, so only a genuine non-negative integer is echoed.
+      const length: unknown = value.length;
+      return typeof length === 'number' && Number.isSafeInteger(length) && length >= 0
+        ? `[Array(length=${length})]`
+        : '[Array]';
     }
 
     const proto: unknown = Object.getPrototypeOf(value);

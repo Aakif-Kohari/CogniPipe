@@ -109,6 +109,24 @@ describe('assertCredentialEnvAllowed', () => {
     expect(String(err.context?.['envVar'])).toContain('truncated');
   });
 
+  it('never echoes a value that is not a plausible variable name (a pasted secret)', () => {
+    expect.assertions(4);
+    const err = thrownBy(() =>
+      assertCredentialEnvAllowed('API_KEY=sk-live-0123456789', {
+        ...envOptions,
+        env: { [ALLOWED_ENV_VARS_ENV]: 'GITHUB_TOKEN' },
+      }),
+    );
+
+    expect(isCogniPipeError(err)).toBe(true);
+    if (!isCogniPipeError(err)) {
+      return;
+    }
+    expect(JSON.stringify([err.message, err.context])).not.toContain('sk-live');
+    expect(err.context?.['envVar']).toBe('[not a valid environment variable name]');
+    expect(err.message).toContain('not allowed to read environment variable');
+  });
+
   it('ignores a policy variable that is only inherited, not an own property', () => {
     const env = Object.create({ [ALLOWED_ENV_VARS_ENV]: 'GITHUB_TOKEN' }) as Record<
       string,

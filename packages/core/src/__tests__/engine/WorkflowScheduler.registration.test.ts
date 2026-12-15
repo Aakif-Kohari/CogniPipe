@@ -93,3 +93,28 @@ describe('WorkflowScheduler.schedule() — upfront workflow validation', () => {
     expect(job.id).toBe('job-1');
   });
 });
+
+describe('WorkflowExecutor.assertRunnable() — bounded diagnostics', () => {
+  it('bounds an oversized `uses` in the message and the context', () => {
+    const registry = new NodeRegistry();
+    const executor = new WorkflowExecutor(registry);
+    const huge = `@cognipipe/${'x'.repeat(5_000)}`;
+
+    let thrown: unknown;
+    try {
+      executor.assertRunnable({
+        name: 'wf',
+        version: '1.0.0',
+        steps: [{ name: 'a', uses: huge, config: {} }],
+      });
+    } catch (err) {
+      thrown = err;
+    }
+
+    expect(isCogniPipeError(thrown)).toBe(true);
+    const err = thrown as CogniPipeError;
+    expect(err.code).toBe(COGNIPIPE_ERROR_CODES.NODE_NOT_REGISTERED);
+    expect(err.message.length).toBeLessThan(500);
+    expect(String(err.context?.['uses']).length).toBeLessThan(150);
+  });
+});

@@ -45,6 +45,19 @@ export interface CredentialPolicyOptions {
 /** Longest value echoed back in a policy error. */
 const MAX_ECHOED_CHARS = 80;
 
+/** What a POSIX environment variable name looks like. Anything else is never echoed. */
+const ENV_VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * The variable name as it may appear in an error. A config field that should hold a NAME is
+ * sometimes filled with the secret itself ("KEY=abc…"), so only a plausible name is echoed.
+ */
+function describeEnvVarName(name: string): string {
+  return ENV_VAR_NAME.test(name)
+    ? excerpt(name, MAX_ECHOED_CHARS)
+    : '[not a valid environment variable name]';
+}
+
 /** Reads a comma-separated policy list, or `undefined` when unset or blank. */
 function readPolicyList(name: string, env: Environment): string[] | undefined {
   // Own-property check: process.env['toString'] would otherwise be an inherited function.
@@ -109,13 +122,13 @@ export function assertCredentialEnvAllowed(
     return;
   }
   throw new CogniPipeError(
-    `${options.nodeLabel} is not allowed to read environment variable "${excerpt(envVarName, MAX_ECHOED_CHARS)}": it is not listed in ${ALLOWED_ENV_VARS_ENV}. ` +
+    `${options.nodeLabel} is not allowed to read environment variable "${describeEnvVarName(envVarName)}": it is not listed in ${ALLOWED_ENV_VARS_ENV}. ` +
       `Use an allowed variable for "${options.field}", or ask whoever runs this workflow to add it to ${ALLOWED_ENV_VARS_ENV}.`,
     {
       code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID,
       context: {
         field: options.field,
-        envVar: excerpt(envVarName, MAX_ECHOED_CHARS),
+        envVar: describeEnvVarName(envVarName),
         policy: ALLOWED_ENV_VARS_ENV,
       },
     },

@@ -9,6 +9,11 @@ on:
 permissions:
   issues: write
 
+# A manual run overlapping the scheduled one must not both pass the "already open?" check.
+concurrency:
+  group: security-ignore-recheck
+  cancel-in-progress: false
+
 jobs:
   remind:
     name: Open a reminder issue if none is open

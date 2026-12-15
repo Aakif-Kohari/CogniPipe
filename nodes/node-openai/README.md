@@ -123,4 +123,5 @@ model: '{{ steps.embed-query.output.aiMeta.modelUsed }}'
   never forwarded to another location.
 - **Scrubbed errors.** The API key never appears in an error message, `context` or `.cause`; response text echoed
   into a message is redacted and truncated to 500 characters, and a malformed response is described by shape and
-  a short excerpt rather than echoed.
+  a short excerpt rather than echoed. A timeout error does echo `baseUrl`, so never put a secret in its path or
+  query string; keep it in the variable named by `apiKeyEnv`.

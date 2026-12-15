@@ -152,7 +152,7 @@ Rules:
 
 - **Redact before you truncate.** Truncating first can cut a token in half; the surviving prefix escapes redaction.
 - **Never re-attach the original error as `.cause`.** `util.inspect()` prints the whole chain; `sanitizeCause()` returns a _new_ `Error`.
-- **Bound every echoed value.** Response bodies: 500 chars. Identifiers and rejected values: 80 chars. `defineConfig()` and `BaseNode.validateConfig()` already bound `context.received`.
+- **Bound every echoed value.** Response bodies: 500 chars. Identifiers and rejected values: 80 chars. `defineConfig()` and `BaseNode.validateConfig()` already bound `context.received` (long strings are cut, objects become a type summary, a leading `user:password@` in a URL is masked). A short sensitive scalar is still echoed, so never put a secret in a field that can be rejected.
 - **Never echo a credential-bearing URL.** Reject `user:pass@` in a `baseUrl` before the protocol check, without including the value in the message.
 - **Mark writes whose outcome you cannot know.** If a write (POST, PUT, PATCH, DELETE, a message, a comment) fails after the request was sent and no usable response came back, put `[OUTCOME_UNKNOWN_CONTEXT_KEY]: true` in the error's `context` (both exported by `@cognipipe/sdk`; `isOutcomeUnknown(err)` reads it). The engine copies it to `StepError` and to the `step:error` event, so an operator knows a re-run can repeat the write. Do not set it for an error the server clearly answered, or for a read.
 
