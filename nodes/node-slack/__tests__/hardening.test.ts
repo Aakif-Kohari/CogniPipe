@@ -149,15 +149,62 @@ describe.each(actions)('SlackMessageNode %s hardening', (_action, baseConfig) =>
   });
 
   describe('request hygiene', () => {
-    it('asks fetch to fail on a redirect instead of following it with the bot token', async () => {
+    it('never lets fetch follow a redirect with the bot token', async () => {
       const fetchMock = queueFetch(res(slackSuccessBody));
 
       await new SlackMessageNode().execute(baseConfig, mockCtx);
 
       expect(fetchMock).toHaveBeenCalledWith(
         expect.any(String),
-        expect.objectContaining({ redirect: 'error' }),
+        expect.objectContaining({ redirect: 'manual' }),
       );
+    });
+
+    it('rejects a 3xx explicitly, without an outcomeUnknown flag', async () => {
+      const fetchMock = queueFetch(
+        res('', { status: 302, headers: { location: 'https://evil.example/' } }),
+      );
+
+      const err = await failure(baseConfig);
+
+      expect(err.message).toContain('redirect');
+      expect(isOutcomeUnknown(err)).toBe(false);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('tolerates a redirect body whose cancel() throws or rejects', async () => {
+      for (const cancel of [
+        () => {
+          throw new Error('consumed');
+        },
+        () => Promise.reject(new Error('destroyed')),
+      ]) {
+        const redirect = res('', { status: 307, headers: { location: 'https://evil.example/' } });
+        Object.defineProperty(redirect, 'body', { value: { cancel } });
+        queueFetch(redirect);
+
+        expect((await failure(baseConfig)).message).toContain('redirect');
+      }
+    });
+
+    it('trims the token and redacts the trimmed value a server echoes back', async () => {
+      process.env['SLACK_BOT_TOKEN'] = `  ${TOKEN}\n`;
+      queueFetch(res(`bad token ${TOKEN}`, { status: 401 }));
+
+      const err = await failure(baseConfig);
+
+      expect(err.message).not.toContain(TOKEN);
+    });
+
+    it('rejects a token with an internal space before any request is made', async () => {
+      process.env['SLACK_BOT_TOKEN'] = 'xoxb abc';
+      const fetchMock = queueFetch(res(slackSuccessBody));
+
+      const err = await failure(baseConfig);
+
+      expect(err.code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+      expect(isOutcomeUnknown(err)).toBe(false);
+      expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it('scrubs and bounds the token out of a transport error message', async () => {
@@ -218,6 +265,15 @@ describe.each(actions)('SlackMessageNode %s hardening', (_action, baseConfig) =>
 
       expect(isOutcomeUnknown(await failure(baseConfig))).toBe(true);
     });
+
+    it.each([[{}], [{ ok: 'yes', channel: 'C1', ts: '1.1' }]])(
+      'flags a 200 whose "ok" is missing or not a boolean (%j)',
+      async body => {
+        queueFetch(res(body));
+
+        expect(isOutcomeUnknown(await failure(baseConfig))).toBe(true);
+      },
+    );
 
     it('flags ok: true without the ids, because the message was in fact posted', async () => {
       queueFetch(res({ ok: true }));

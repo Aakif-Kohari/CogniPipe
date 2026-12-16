@@ -7,6 +7,7 @@ import {
   assertCredentialEnvAllowed,
   assertCredentialHostAllowed,
   defineConfig,
+  readHeaderSafeCredential,
 } from '@cognipipe/sdk';
 import type { IExecutionContext, NodeConfig } from '@cognipipe/types';
 import type { AiProviderConfig, AiNodeOutput } from '@cognipipe/types';
@@ -40,12 +41,8 @@ const ChatCompletionConfigSchema = z.object({
   maxTokens: z.number().int().positive().optional(),
   temperature: z.number().min(0).max(2).optional(),
   /** Chat-specific: the prompt sent to the model. */
-  prompt: z
-    .string()
-    .min(
-      1,
-      'prompt must be a non-empty string',
-    ) /** Opt-in: retry HTTP 429 responses with backoff. Omit to fail on the first 429. */,
+  prompt: z.string().min(1, 'prompt must be a non-empty string'),
+  /** Opt-in: retry HTTP 429 responses with backoff. Omit to fail on the first 429. */
   rateLimitPolicy: RateLimitPolicySchema.optional(),
 });
 
@@ -124,7 +121,7 @@ export class ChatCompletionNode extends BaseNode {
 
     const baseUrl = cfg.baseUrl ?? DEFAULT_BASE_URL;
 
-    const { protocol, username, password } = new URL(baseUrl);
+    const { protocol, username, password, host } = new URL(baseUrl);
     if (username !== '' || password !== '') {
       // The value is deliberately not echoed: it holds a credential.
       throw new CogniPipeError(
@@ -155,7 +152,11 @@ export class ChatCompletionNode extends BaseNode {
       field: 'apiKeyEnv',
     });
 
-    const apiKey = process.env[cfg.apiKeyEnv];
+    const apiKey = readHeaderSafeCredential(
+      process.env[cfg.apiKeyEnv],
+      cfg.apiKeyEnv,
+      'ChatCompletionNode',
+    );
     if (!apiKey) {
       throw new CogniPipeError(
         `Environment variable "${cfg.apiKeyEnv}" is not set. ChatCompletionNode requires an OpenAI API key.`,
@@ -191,9 +192,10 @@ export class ChatCompletionNode extends BaseNode {
               max_tokens: cfg.maxTokens,
               temperature: cfg.temperature,
             }),
-            // An API endpoint has no reason to redirect, and following one would carry the key to a
-            // host the operator never approved.
-            redirect: 'error',
+            // An API endpoint has no reason to redirect. 'manual' lets this node reject the 3xx
+            // explicitly: with 'error', fetch throws a generic TypeError before the status is
+            // visible, which would be misreported as an unknown-outcome write.
+            redirect: 'manual',
             signal: controller.signal,
           });
         } catch (err) {
@@ -202,7 +204,7 @@ export class ChatCompletionNode extends BaseNode {
               `OpenAI API request timed out after ${DEFAULT_TIMEOUT_MS}ms.`,
               {
                 code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-                context: { baseUrl, timeout: DEFAULT_TIMEOUT_MS, ...UNKNOWN_OUTCOME },
+                context: { host, timeout: DEFAULT_TIMEOUT_MS, ...UNKNOWN_OUTCOME },
               },
             );
           }
@@ -212,6 +214,21 @@ export class ChatCompletionNode extends BaseNode {
               code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
               context: { ...UNKNOWN_OUTCOME },
               cause: sanitizeCause(err, secrets),
+            },
+          );
+        }
+
+        if (response.status >= 300 && response.status < 400) {
+          try {
+            void response.body?.cancel().catch(() => undefined);
+          } catch {
+            // An already-consumed or mocked stream can throw here; there is nothing to recover.
+          }
+          throw new CogniPipeError(
+            `OpenAI API responded with a redirect (HTTP ${response.status}); redirects are not followed.`,
+            {
+              code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+              context: { status: response.status },
             },
           );
         }
@@ -248,16 +265,26 @@ export class ChatCompletionNode extends BaseNode {
               `OpenAI API request timed out after ${DEFAULT_TIMEOUT_MS}ms.`,
               {
                 code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-                context: { baseUrl, timeout: DEFAULT_TIMEOUT_MS, ...UNKNOWN_OUTCOME },
+                context: { host, timeout: DEFAULT_TIMEOUT_MS, ...UNKNOWN_OUTCOME },
               },
             );
           }
+          // V8's SyntaxError quotes a snippet of the body, which can hold a PARTIAL key that
+          // exact-match redaction cannot remove, so parser text is never echoed. Checked by name
+          // (not instanceof) so a SyntaxError from another realm is caught too.
+          const isSyntaxError = (Object(err) as { name?: unknown }).name === 'SyntaxError';
           throw new CogniPipeError(
-            `OpenAI API returned a response that could not be parsed as JSON: ${boundedErrorText(err instanceof Error ? err.message : String(err), secrets)}`,
+            isSyntaxError
+              ? 'OpenAI API returned a response that could not be parsed as JSON.'
+              : `OpenAI API returned a response that could not be parsed as JSON: ${boundedErrorText(err instanceof Error ? err.message : String(err), secrets)}`,
             {
               code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
               context: { ...UNKNOWN_OUTCOME },
-              cause: sanitizeCause(err, secrets),
+              cause: isSyntaxError
+                ? Object.assign(new Error('Response body was not valid JSON.'), {
+                    name: 'SyntaxError',
+                  })
+                : sanitizeCause(err, secrets),
             },
           );
         }

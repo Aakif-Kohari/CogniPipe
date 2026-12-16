@@ -429,7 +429,7 @@ describe('SlackMessageNode', () => {
   });
 
   describe('transport and response-shape failures (STEP_EXECUTION_FAILED)', () => {
-    it('wraps a network failure and keeps the original error as .cause', async () => {
+    it('wraps a network failure and attaches a sanitized copy as .cause', async () => {
       expect.assertions(4);
       const networkError = new Error('ECONNREFUSED');
       global.fetch = jest.fn().mockRejectedValue(networkError);
@@ -498,7 +498,7 @@ describe('SlackMessageNode', () => {
       }
     });
 
-    it('keeps the original abort error as .cause on timeout', async () => {
+    it('attaches a sanitized copy of the abort error as .cause on timeout', async () => {
       expect.assertions(3);
       jest.useFakeTimers();
       // A plain Error named AbortError: Jest runs tests in a separate VM realm, where a
@@ -1079,7 +1079,7 @@ describe('SlackMessageNode', () => {
         });
       });
 
-      it('wraps a network failure and keeps the original error as .cause', async () => {
+      it('wraps a network failure and attaches a sanitized copy as .cause', async () => {
         expect.assertions(3);
         const networkError = new Error('ECONNREFUSED');
         global.fetch = jest.fn().mockRejectedValue(networkError);

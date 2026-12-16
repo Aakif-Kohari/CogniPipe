@@ -23,9 +23,9 @@
 - [x] Parallel node execution (DAG)
 - [x] Retry logic with exponential backoff _(Shipped in `@cognipipe/core`)_
 - [x] Context variable interpolation _(Shipped in `@cognipipe/core`)_
-- [ ] First publish + npm Trusted Publisher setup for the five private node packages
+- [ ] First publish + npm Trusted Publisher setup for the six private node packages
 - [x] Wire `RetryManager` into the AI and integration nodes' HTTP 429 handling — opt-in `rateLimitPolicy` on OpenAI, Anthropic, Slack and GitHub _(node-http has none)_
-- [x] Opt-in credential-destination allow-listing — `COGNIPIPE_ALLOWED_ENV_VARS` (`tokenEnv` / `apiKeyEnv` names) and `COGNIPIPE_ALLOWED_HOSTS` (`baseUrl` / `url` hosts)
+- [x] Opt-in credential-destination allow-listing — `COGNIPIPE_ALLOWED_ENV_VARS` (`tokenEnv` / `apiKeyEnv` / `webhookUrlEnv` names) and `COGNIPIPE_ALLOWED_HOSTS` (`baseUrl` / `url` / webhook-origin hosts)
 
 ## 🔮 Phase 2 — Developer Experience
 

@@ -7,6 +7,7 @@ import {
   assertCredentialEnvAllowed,
   assertCredentialHostAllowed,
   defineConfig,
+  readHeaderSafeCredential,
 } from '@cognipipe/sdk';
 import type { IExecutionContext, NodeConfig } from '@cognipipe/types';
 import type { AiProviderConfig, AiNodeOutput } from '@cognipipe/types';
@@ -58,12 +59,8 @@ const ClaudeConfigSchema = z.object({
   // Anthropic's valid range is 0–1, NOT OpenAI's 0–2.
   temperature: z.number().min(0).max(1).optional(),
   /** Chat-specific: the prompt sent to the model. */
-  prompt: z
-    .string()
-    .min(
-      1,
-      'prompt must be a non-empty string',
-    ) /** Opt-in: retry HTTP 429 responses with backoff. Omit to fail on the first 429. */,
+  prompt: z.string().min(1, 'prompt must be a non-empty string'),
+  /** Opt-in: retry HTTP 429 responses with backoff. Omit to fail on the first 429. */
   rateLimitPolicy: RateLimitPolicySchema.optional(),
 });
 
@@ -143,7 +140,7 @@ export class ClaudeNode extends BaseNode {
 
     const baseUrl = cfg.baseUrl ?? DEFAULT_BASE_URL;
 
-    const { protocol, username, password } = new URL(baseUrl);
+    const { protocol, username, password, host } = new URL(baseUrl);
     if (username !== '' || password !== '') {
       // The value is deliberately not echoed: it holds a credential.
       throw new CogniPipeError(
@@ -175,7 +172,11 @@ export class ClaudeNode extends BaseNode {
     // Operator policy (COGNIPIPE_ALLOWED_ENV_VARS), checked before the variable is even read.
     assertCredentialEnvAllowed(cfg.apiKeyEnv, { nodeLabel: 'ClaudeNode', field: 'apiKeyEnv' });
 
-    const apiKey = process.env[cfg.apiKeyEnv];
+    const apiKey = readHeaderSafeCredential(
+      process.env[cfg.apiKeyEnv],
+      cfg.apiKeyEnv,
+      'ClaudeNode',
+    );
     if (!apiKey) {
       throw new CogniPipeError(
         `Environment variable "${cfg.apiKeyEnv}" is not set. ClaudeNode requires an Anthropic API key.`,
@@ -214,9 +215,10 @@ export class ClaudeNode extends BaseNode {
               temperature: cfg.temperature,
               messages: [{ role: 'user', content: cfg.prompt }],
             }),
-            // An API endpoint has no reason to redirect, and following one would carry the key to a
-            // host the operator never approved.
-            redirect: 'error',
+            // An API endpoint has no reason to redirect. 'manual' lets this node reject the 3xx
+            // explicitly: with 'error', fetch throws a generic TypeError before the status is
+            // visible, which would be misreported as an unknown-outcome write.
+            redirect: 'manual',
             signal: controller.signal,
           });
         } catch (err) {
@@ -225,7 +227,7 @@ export class ClaudeNode extends BaseNode {
               `Anthropic API request timed out after ${DEFAULT_TIMEOUT_MS}ms.`,
               {
                 code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-                context: { baseUrl, timeout: DEFAULT_TIMEOUT_MS, ...UNKNOWN_OUTCOME },
+                context: { host, timeout: DEFAULT_TIMEOUT_MS, ...UNKNOWN_OUTCOME },
               },
             );
           }
@@ -235,6 +237,21 @@ export class ClaudeNode extends BaseNode {
               code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
               context: { ...UNKNOWN_OUTCOME },
               cause: sanitizeCause(err, secrets),
+            },
+          );
+        }
+
+        if (response.status >= 300 && response.status < 400) {
+          try {
+            void response.body?.cancel().catch(() => undefined);
+          } catch {
+            // An already-consumed or mocked stream can throw here; there is nothing to recover.
+          }
+          throw new CogniPipeError(
+            `Anthropic API responded with a redirect (HTTP ${response.status}); redirects are not followed.`,
+            {
+              code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+              context: { status: response.status },
             },
           );
         }
@@ -271,16 +288,26 @@ export class ClaudeNode extends BaseNode {
               `Anthropic API request timed out after ${DEFAULT_TIMEOUT_MS}ms.`,
               {
                 code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-                context: { baseUrl, timeout: DEFAULT_TIMEOUT_MS, ...UNKNOWN_OUTCOME },
+                context: { host, timeout: DEFAULT_TIMEOUT_MS, ...UNKNOWN_OUTCOME },
               },
             );
           }
+          // V8's SyntaxError quotes a snippet of the body, which can hold a PARTIAL key that
+          // exact-match redaction cannot remove, so parser text is never echoed. Checked by name
+          // (not instanceof) so a SyntaxError from another realm is caught too.
+          const isSyntaxError = (Object(err) as { name?: unknown }).name === 'SyntaxError';
           throw new CogniPipeError(
-            `Anthropic API returned a response that could not be parsed as JSON: ${boundedErrorText(err instanceof Error ? err.message : String(err), secrets)}`,
+            isSyntaxError
+              ? 'Anthropic API returned a response that could not be parsed as JSON.'
+              : `Anthropic API returned a response that could not be parsed as JSON: ${boundedErrorText(err instanceof Error ? err.message : String(err), secrets)}`,
             {
               code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
               context: { ...UNKNOWN_OUTCOME },
-              cause: sanitizeCause(err, secrets),
+              cause: isSyntaxError
+                ? Object.assign(new Error('Response body was not valid JSON.'), {
+                    name: 'SyntaxError',
+                  })
+                : sanitizeCause(err, secrets),
             },
           );
         }
@@ -321,7 +348,7 @@ export class ClaudeNode extends BaseNode {
     }
 
     const data = maybe as AnthropicMessageResponse;
-    const textBlock = data.content.find(block => block.type === 'text');
+    const textBlock = data.content.find(block => block?.type === 'text');
 
     // Fail loudly when the model returns only tool-use/refusal blocks (no text content).
     if (textBlock === undefined || typeof textBlock.text !== 'string') {
@@ -334,10 +361,12 @@ export class ClaudeNode extends BaseNode {
             blockTypes: data.content
               .slice(0, 10)
               .map(block =>
-                typeof block.type === 'string'
+                typeof block?.type === 'string'
                   ? boundedErrorText(block.type, secrets, 40)
                   : '[non-string type]',
               ),
+            // HTTP 200: the provider processed (and billed) the call; only its text was unusable.
+            ...UNKNOWN_OUTCOME,
           },
         },
       );

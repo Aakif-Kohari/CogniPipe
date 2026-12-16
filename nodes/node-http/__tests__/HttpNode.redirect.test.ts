@@ -327,3 +327,65 @@ describe('HttpNode error redaction', () => {
     expect(err.message).toContain('[truncated,');
   });
 });
+
+describe('HttpNode credential headers', () => {
+  const credentialHeaders = {
+    Authorization: 'Bearer drop-me-1',
+    'X-Auth-Token': 'drop-me-2',
+    'Api-Key': 'drop-me-3',
+    'X-Goog-Api-Key': 'drop-me-4',
+    'Ocp-Apim-Subscription-Key': 'drop-me-5',
+  };
+
+  it('drops every credential-style header, and only those, when a hop leaves the origin', async () => {
+    mockFetch
+      .mockResolvedValueOnce(redirectResponse(302, 'https://cdn.other.com/asset'))
+      .mockResolvedValueOnce(okResponse());
+
+    await new HttpNode().execute(
+      {
+        url: 'https://api.example.com/data',
+        headers: { ...credentialHeaders, 'Idempotency-Key': 'keep-1', 'X-Trace-Id': 'keep-2' },
+      },
+      mockContext,
+    );
+
+    expect(mockFetch.mock.calls[1][1]).toEqual(
+      expect.objectContaining({ headers: { 'Idempotency-Key': 'keep-1', 'X-Trace-Id': 'keep-2' } }),
+    );
+  });
+
+  it('redacts a value from any credential-style header, with or without surrounding spaces', async () => {
+    expect.assertions(3);
+    mockFetch.mockRejectedValueOnce(new Error('echoed drop-me-2 and drop-me-4'));
+
+    const err = await expectStepFailure(() =>
+      new HttpNode().execute(
+        {
+          url: 'https://api.example.com/data',
+          headers: { 'X-Auth-Token': ' drop-me-2 ', 'X-Goog-Api-Key': 'drop-me-4' },
+        },
+        mockContext,
+      ),
+    );
+
+    expect(err.message).not.toMatch(/drop-me/);
+  });
+
+  it('redacts overlapping credentials from two headers completely', async () => {
+    expect.assertions(3);
+    mockFetch.mockRejectedValueOnce(new Error('echoed abcdefghZZZZ'));
+
+    const err = await expectStepFailure(() =>
+      new HttpNode().execute(
+        {
+          url: 'https://api.example.com/data',
+          headers: { Authorization: 'Bearer abcdefgh', 'X-Api-Key': 'efghZZZZ' },
+        },
+        mockContext,
+      ),
+    );
+
+    expect(err.message).not.toContain('ZZZZ');
+  });
+});

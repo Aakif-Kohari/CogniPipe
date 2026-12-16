@@ -5,6 +5,7 @@ import {
   ALLOWED_HOSTS_ENV,
   assertCredentialEnvAllowed,
   assertCredentialHostAllowed,
+  readHeaderSafeCredential,
 } from '../credentialPolicy';
 
 const envOptions = { nodeLabel: 'GitHubNode', field: 'tokenEnv' } as const;
@@ -268,5 +269,42 @@ describe('assertCredentialHostAllowed', () => {
       ).not.toThrow();
       expect(() => assertCredentialHostAllowed('https://evil.example', hostOptions)).toThrow();
     });
+  });
+});
+
+describe('readHeaderSafeCredential', () => {
+  it('trims surrounding whitespace, as fetch does for a header value', () => {
+    expect(readHeaderSafeCredential('  sk-abc123 \n', 'API_KEY', 'TestNode')).toBe('sk-abc123');
+  });
+
+  it.each([undefined, '', '   ', '\n'])(
+    'returns undefined for the unset or blank value %p',
+    raw => {
+      expect(readHeaderSafeCredential(raw, 'API_KEY', 'TestNode')).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ['an internal newline', 'sk-abc\ndef'],
+    ['an internal space', 'sk abc'],
+    ['a tab', 'sk\tabc'],
+    ['a non-ASCII character', 'sk-äbc'],
+  ])('rejects %s without echoing the value', (_label, raw) => {
+    const err = thrownBy(() => readHeaderSafeCredential(raw, 'API_KEY', 'TestNode'));
+
+    expect(isCogniPipeError(err)).toBe(true);
+    if (!isCogniPipeError(err)) {
+      return;
+    }
+    expect(err.code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+    expect(err.message).toContain('TestNode cannot send it as a header');
+    expect(JSON.stringify([err.message, err.context])).not.toMatch(/abc|äbc/);
+    expect(err.context).toEqual({ envVar: 'API_KEY' });
+  });
+
+  it('never echoes a variable "name" that is really a pasted secret', () => {
+    const err = thrownBy(() => readHeaderSafeCredential('a b', 'KEY=sk-live-123', 'TestNode'));
+
+    expect(JSON.stringify(err)).not.toContain('sk-live');
   });
 });

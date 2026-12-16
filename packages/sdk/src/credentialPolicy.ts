@@ -175,3 +175,44 @@ export function assertCredentialHostAllowed(
     },
   );
 }
+
+/**
+ * Normalizes a credential that will be sent in an HTTP header.
+ *
+ * fetch trims leading and trailing whitespace from header values, so redaction must key on the
+ * trimmed value; whitespace, control or non-ASCII characters inside the value make fetch throw
+ * BEFORE anything is sent, which would otherwise be misreported as an unknown-outcome write.
+ *
+ * @param raw - The value read from the environment variable.
+ * @param envVar - The variable NAME, used (bounded) in the error.
+ * @param nodeLabel - Label used in the error message, e.g. `ClaudeNode`.
+ * @returns The trimmed credential, or `undefined` when unset or blank so the caller keeps its own
+ *   "is not set" error.
+ * @throws {CogniPipeError} NODE_CONFIG_INVALID when the value cannot be sent as a header. The
+ *   value is never echoed.
+ *
+ * @example
+ * ```typescript
+ * const apiKey = readHeaderSafeCredential(process.env[cfg.apiKeyEnv], cfg.apiKeyEnv, 'ClaudeNode');
+ * ```
+ */
+export function readHeaderSafeCredential(
+  raw: string | undefined,
+  envVar: string,
+  nodeLabel: string,
+): string | undefined {
+  const value = raw?.trim();
+  if (!value) {
+    return undefined;
+  }
+  if (/[^\x21-\x7e]/.test(value)) {
+    throw new CogniPipeError(
+      `Environment variable "${describeEnvVarName(envVar)}" contains whitespace, control or non-ASCII characters, so ${nodeLabel} cannot send it as a header. Remove the stray characters from the variable's value.`,
+      {
+        code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID,
+        context: { envVar: describeEnvVarName(envVar) },
+      },
+    );
+  }
+  return value;
+}

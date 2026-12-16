@@ -59,8 +59,18 @@ const HOST_POLICY_OPTIONS = { nodeLabel: 'HttpNode', field: 'url' } as const;
 /** Status codes this node resolves itself instead of letting fetch follow them. */
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
-/** Headers that carry credentials and must never leave the configured origin. */
-const CREDENTIAL_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization', 'x-api-key']);
+/**
+ * Headers that carry credentials: one predicate for BOTH the cross-origin drop and redaction.
+ * Matches Authorization, Cookie, Proxy-Authorization, X-Api-Key, Api-Key, X-Auth-Token,
+ * X-Goog-Api-Key, Ocp-Apim-Subscription-Key and similar, but not Idempotency-Key or X-Trace-Id.
+ */
+const CREDENTIAL_HEADER =
+  /(^|-)(authorization|auth|token|secret|password|passwd|cookie|api-?key|subscription-key)(-|$)/i;
+
+/** True when a header name is credential-bearing. */
+function isCredentialHeader(name: string): boolean {
+  return CREDENTIAL_HEADER.test(name);
+}
 
 /** Headers that describe a request body, dropped when a redirect drops the body. */
 const BODY_HEADERS = new Set([
@@ -94,6 +104,13 @@ export interface HttpNodeOutput extends NodeOutput {
   body: unknown;
 }
 
+/** A URL that is safe to echo: a query string (which can carry a token) is never shown. */
+function displayUrl(raw: string, parsed: URL): string {
+  return parsed.search === '' && parsed.hash === ''
+    ? raw
+    : `${parsed.origin}${parsed.pathname}?[redacted]`;
+}
+
 /** True when `status` is a redirect this node resolves manually. */
 function isRedirect(status: number): boolean {
   return REDIRECT_STATUSES.has(status);
@@ -101,9 +118,7 @@ function isRedirect(status: number): boolean {
 
 /** Drops credential-bearing headers, case-insensitively, before a cross-origin hop. */
 function withoutCredentialHeaders(headers: Record<string, string>): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(headers).filter(([name]) => !CREDENTIAL_HEADERS.has(name.toLowerCase())),
-  );
+  return Object.fromEntries(Object.entries(headers).filter(([name]) => !isCredentialHeader(name)));
 }
 
 /** Drops body-describing headers, case-insensitively, once a redirect has turned a write into GET. */
@@ -121,8 +136,10 @@ function withoutBodyHeaders(headers: Record<string, string>): Record<string, str
 function credentialValues(headers: Record<string, string>): string[] {
   const values: string[] = [];
 
-  for (const [name, value] of Object.entries(headers)) {
-    if (!CREDENTIAL_HEADERS.has(name.toLowerCase()) || value.length === 0) {
+  for (const [name, rawValue] of Object.entries(headers)) {
+    // fetch sends the trimmed value, so that is what a server can echo back.
+    const value = rawValue.trim();
+    if (!isCredentialHeader(name) || value.length === 0) {
       continue;
     }
     values.push(value);
@@ -192,6 +209,26 @@ export class HttpNode extends BaseNode {
 
     const secrets = credentialValues(headers);
 
+    // Rejected BEFORE anything is dispatched, so these config errors are never reported as an
+    // unknown-outcome write. The values are deliberately not echoed: they can hold a secret.
+    const initial = new URL(url);
+    if (initial.username !== '' || initial.password !== '') {
+      throw new CogniPipeError(
+        'HttpNode url must not contain a username or password. Send credentials in the Authorization header instead.',
+        { code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID },
+      );
+    }
+    try {
+      new Headers(headers);
+    } catch {
+      throw new CogniPipeError(
+        'HttpNode headers contain an invalid header name or value (for example a newline or a non-Latin1 character). The value is not echoed.',
+        { code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID },
+      );
+    }
+
+    const shownUrl = displayUrl(url, initial);
+
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeout);
 
@@ -204,7 +241,6 @@ export class HttpNode extends BaseNode {
     let rejectedByServer = false;
 
     try {
-      const initial = new URL(url);
       const initialOrigin = initial.origin;
 
       // The first hop uses the configured string verbatim; only later hops use
@@ -241,10 +277,10 @@ export class HttpNode extends BaseNode {
 
         if (hop === MAX_REDIRECTS) {
           throw new CogniPipeError(
-            `HTTP request to "${url}" exceeded ${MAX_REDIRECTS} redirects. Check the target for a redirect loop.`,
+            `HTTP request to "${shownUrl}" exceeded ${MAX_REDIRECTS} redirects. Check the target for a redirect loop.`,
             {
               code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-              context: { url, method, maxRedirects: MAX_REDIRECTS },
+              context: { url: shownUrl, method, maxRedirects: MAX_REDIRECTS },
             },
           );
         }
@@ -252,10 +288,10 @@ export class HttpNode extends BaseNode {
         const location = received.headers.get('location');
         if (location === null || location.trim() === '') {
           throw new CogniPipeError(
-            `HTTP request to "${url}" received a ${received.status} response with no Location header.`,
+            `HTTP request to "${shownUrl}" received a ${received.status} response with no Location header.`,
             {
               code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-              context: { url, method, status: received.status },
+              context: { url: shownUrl, method, status: received.status },
             },
           );
         }
@@ -265,10 +301,20 @@ export class HttpNode extends BaseNode {
           next = new URL(location, requestUrl);
         } catch {
           throw new CogniPipeError(
-            `HTTP request to "${url}" received a ${received.status} response with an unparseable Location header.`,
+            `HTTP request to "${shownUrl}" received a ${received.status} response with an unparseable Location header.`,
             {
               code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-              context: { url, method, status: received.status },
+              context: { url: shownUrl, method, status: received.status },
+            },
+          );
+        }
+
+        if (next.username !== '' || next.password !== '') {
+          throw new CogniPipeError(
+            `HTTP request to "${shownUrl}" was redirected to a URL containing credentials. Refusing to follow it.`,
+            {
+              code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+              context: { url: shownUrl, method, status: received.status },
             },
           );
         }
@@ -277,20 +323,20 @@ export class HttpNode extends BaseNode {
           // The scheme comes from the server's Location header, so it is bounded and redacted too.
           const protocol = boundedErrorText(next.protocol, secrets, MAX_ECHOED_PROTOCOL_CHARS);
           throw new CogniPipeError(
-            `HTTP request to "${url}" was redirected to the unsupported protocol "${protocol}". Only http and https redirects are followed.`,
+            `HTTP request to "${shownUrl}" was redirected to the unsupported protocol "${protocol}". Only http and https redirects are followed.`,
             {
               code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-              context: { url, method, protocol },
+              context: { url: shownUrl, method, protocol },
             },
           );
         }
 
         if (requestProtocol === 'https:' && next.protocol === 'http:') {
           throw new CogniPipeError(
-            `HTTP request to "${url}" was redirected from https to http. Refusing to send the request in cleartext.`,
+            `HTTP request to "${shownUrl}" was redirected from https to http. Refusing to send the request in cleartext.`,
             {
               code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-              context: { url, method },
+              context: { url: shownUrl, method },
             },
           );
         }
@@ -300,10 +346,10 @@ export class HttpNode extends BaseNode {
         } catch (policyError) {
           // assertCredentialHostAllowed only ever throws a CogniPipeError, so `message` is set.
           throw new CogniPipeError(
-            `HTTP request to "${url}" was redirected to a host that is not allowed: ${(policyError as Error).message}`,
+            `HTTP request to "${shownUrl}" was redirected to a host that is not allowed: ${(policyError as Error).message}`,
             {
               code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-              context: { url, method },
+              context: { url: shownUrl, method },
             },
           );
         }
@@ -328,9 +374,9 @@ export class HttpNode extends BaseNode {
 
       // istanbul ignore next -- the loop either assigns a response or throws
       if (response === undefined) {
-        throw new CogniPipeError(`HTTP request to "${url}" did not produce a response.`, {
+        throw new CogniPipeError(`HTTP request to "${shownUrl}" did not produce a response.`, {
           code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-          context: { url, method },
+          context: { url: shownUrl, method },
         });
       }
 
@@ -356,9 +402,9 @@ export class HttpNode extends BaseNode {
 
       // AbortController fires a DOMException with name 'AbortError' on timeout
       if (err instanceof DOMException && err.name === 'AbortError') {
-        throw new CogniPipeError(`HTTP request to "${url}" timed out after ${timeout}ms.`, {
+        throw new CogniPipeError(`HTTP request to "${shownUrl}" timed out after ${timeout}ms.`, {
           code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-          context: { url, method, timeout, ...unknownOutcome },
+          context: { url: shownUrl, method, timeout, ...unknownOutcome },
         });
       }
 
@@ -368,13 +414,13 @@ export class HttpNode extends BaseNode {
       }
 
       throw new CogniPipeError(
-        `HTTP request to "${url}" failed: ${boundedErrorText(
+        `HTTP request to "${shownUrl}" failed: ${boundedErrorText(
           err instanceof Error ? err.message : String(err),
           secrets,
         )}`,
         {
           code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-          context: { url, method, ...unknownOutcome },
+          context: { url: shownUrl, method, ...unknownOutcome },
           cause: sanitizeCause(err, secrets),
         },
       );

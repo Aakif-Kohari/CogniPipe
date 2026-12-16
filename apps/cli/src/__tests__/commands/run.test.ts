@@ -128,6 +128,71 @@ describe('cognipipe run', () => {
     expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Step "step-2" failed'));
   });
 
+  it('warns that a continueOnError step may already have taken effect', async () => {
+    mockParseFile.mockResolvedValue({});
+    mockValidate.mockReturnValue(makeConfig());
+    mockRun.mockResolvedValue(
+      makeExecutionResult({
+        stepErrors: [{ stepName: 'step-2', error: new Error('boom'), outcomeUnknown: true }],
+      }),
+    );
+
+    const exitCode = await run(['workflow.yaml']);
+
+    expect(exitCode).toBe(0);
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('may already have taken effect'));
+  });
+
+  it('warns for a continueOnError error that carries the flag itself', async () => {
+    mockParseFile.mockResolvedValue({});
+    mockValidate.mockReturnValue(makeConfig());
+    mockRun.mockResolvedValue(
+      makeExecutionResult({
+        stepErrors: [
+          {
+            stepName: 'step-2',
+            error: new CogniPipeError('timed out', {
+              code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+              context: { outcomeUnknown: true },
+            }),
+          },
+        ],
+      }),
+    );
+
+    await run(['workflow.yaml']);
+
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('may already have taken effect'));
+  });
+
+  it('does not warn about an unknown outcome for an ordinary continueOnError failure', async () => {
+    mockParseFile.mockResolvedValue({});
+    mockValidate.mockReturnValue(makeConfig());
+    mockRun.mockResolvedValue(
+      makeExecutionResult({ stepErrors: [{ stepName: 'step-2', error: new Error('boom') }] }),
+    );
+
+    await run(['workflow.yaml']);
+
+    expect(errorSpy).not.toHaveBeenCalledWith(expect.stringContaining('may already have taken'));
+  });
+
+  it('warns when a fatally failed step may already have taken effect', async () => {
+    mockParseFile.mockResolvedValue({});
+    mockValidate.mockReturnValue(makeConfig());
+    mockRun.mockRejectedValue(
+      new CogniPipeError('Step "step-1" failed: connection reset', {
+        code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+        context: { stepName: 'step-1', outcomeUnknown: true },
+      }),
+    );
+
+    const exitCode = await run(['workflow.yaml']);
+
+    expect(exitCode).toBe(1);
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('may already have taken effect'));
+  });
+
   it('exits 1 with a WORKFLOW_PARSE_ERROR when the workflow file is not found', async () => {
     mockParseFile.mockRejectedValue(
       new CogniPipeError('Failed to read workflow file', {

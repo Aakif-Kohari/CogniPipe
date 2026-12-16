@@ -1,0 +1,62 @@
+# .github/workflows/track-manual-assignment.yml
+name: '📌 Track manual assignments'
+
+# When a maintainer assigns a contributor by hand (for example because the `.take` bot could not
+# assign them), start the same 48-hour clock the bot would have started. Assignments made by the
+# bot itself use GITHUB_TOKEN, which never triggers workflows, so this cannot loop.
+on:
+  issues:
+    types: [assigned]
+
+permissions: {}
+
+jobs:
+  stamp:
+    name: Start the 48-hour clock
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const issue = context.payload.issue;
+            const assignee = context.payload.assignee?.login;
+            if (!assignee || assignee.toLowerCase() === context.repo.owner.toLowerCase()) {
+              return; // the maintainer assigning themselves is not on the clock
+            }
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issue.number,
+              per_page: 100,
+            });
+            const marked = comments.some(c =>
+              new RegExp(`COGNIPIPE_ASSIGNED_AT:[^|]+\\|ASSIGNEE:${assignee}\\s*-->`, 'i').test(c.body ?? '')
+            );
+            if (marked) {
+              console.log('Already tracked — nothing to do.');
+              return;
+            }
+
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issue.number,
+              labels: ['assigned'],
+            });
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issue.number,
+              body: [
+                `<!-- COGNIPIPE_ASSIGNED_AT:${new Date().toISOString()}|ASSIGNEE:${assignee} -->`,
+                ``,
+                `📌 @${assignee} was assigned manually — the **48-hour clock starts now**.`,
+                `Please link a commit or open a Draft PR (\`Closes #${issue.number}\`) within 48 hours, or reply to request an extension.`,
+                ``,
+                `> *This message was sent automatically by CogniPipeBot.*`,
+              ].join('\n'),
+            });

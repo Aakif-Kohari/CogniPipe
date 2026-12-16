@@ -170,7 +170,9 @@ to 500 characters.
 - **429** is surfaced immediately with Discord's `retry_after` value. This
   node does not retry automatically in v1. You may set `retry:` on the step,
   but note that retries re-run the whole send: safe for 429 (nothing was
-  posted), but after a timeout or 5xx a retry can post the message twice.
+  posted), but after a timeout or 5xx a retry can post the message twice. Those failures (and an
+  unreadable or malformed success response) carry `context.outcomeUnknown: true`; set
+  `retry: { …, onUnknownOutcome: stop }` to make the engine refuse to repeat them.
 - **Redirects are refused.** The webhook URL is a credential, so the node
   sends with `redirect: 'manual'` and rejects any 3xx response instead of
   following it to another host.

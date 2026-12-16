@@ -212,8 +212,8 @@ export interface GitHubListIssuesOutput extends NodeOutput {
   /**
    * One line per issue — `#<number> [<state>] <title>` — joined by `\n`; an empty
    * string when there are none. `{{ }}` interpolation converts values with `String()`,
-   * so `{{ steps.<name>.output.issues }}` would render as `[object Object]` inside a
-   * prompt. Interpolate this field instead.
+   * so `{{ steps.<name>.output.issues }}` would inject the whole JSON array into a
+   * prompt. Interpolate this field for the compact form.
    */
   text: string;
 }
@@ -343,13 +343,12 @@ function withUnknownOutcome(err: CogniPipeError): CogniPipeError {
 function requestFailedError(err: unknown, token: string, mayHaveActed: boolean): CogniPipeError {
   const unknownOutcome = mayHaveActed ? { [OUTCOME_UNKNOWN_CONTEXT_KEY]: true } : {};
   if (isAbortError(err)) {
-    // Kept as the cause directly: a DOMException is not always `instanceof Error`
-    // (it isn't inside a Jest sandbox, which has its own realm), so a `cause` built from it
-    // would silently drop it. Its message cannot contain the token.
+    // sanitizeCause is duck-typed, so it also handles a DOMException from another realm (Jest's
+    // sandbox) and never re-attaches the original object.
     return new CogniPipeError(`GitHub API request timed out after ${DEFAULT_TIMEOUT_MS}ms.`, {
       code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
       context: { timeout: DEFAULT_TIMEOUT_MS, ...unknownOutcome },
-      cause: err,
+      cause: sanitizeCause(err, [token]),
     });
   }
   return new CogniPipeError(

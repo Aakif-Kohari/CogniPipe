@@ -646,7 +646,10 @@ export class WorkflowExecutor {
           break;
         } catch (attemptErr) {
           sawUnknownOutcome ||= isOutcomeUnknown(attemptErr);
-          if (attemptIndex + 1 >= maxAttempts) {
+          if (
+            attemptIndex + 1 >= maxAttempts ||
+            (step.retry?.onUnknownOutcome === 'stop' && isOutcomeUnknown(attemptErr))
+          ) {
             // Retries exhausted (or none configured) — rethrow so the
             // outer catch below handles continueOnError / STEP_EXECUTION_FAILED.
             throw attemptErr;
@@ -731,7 +734,9 @@ export class WorkflowExecutor {
 
       throw new CogniPipeError(`Step "${step.name}" failed: ${describeThrown(err)}`, {
         code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-        context: { stepName: step.name, uses: step.uses },
+        // runId and outcomeUnknown let a caller of run() (the CLI, a scheduler's onError) correlate
+        // the failure and learn that the write may have taken effect, without a listener.
+        context: { runId, stepName: step.name, uses: step.uses, ...unknownOutcome },
         cause: isError(err) ? err : undefined,
       });
     }

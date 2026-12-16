@@ -115,16 +115,16 @@ config:
 
 `node-http` resolves redirects itself (`redirect: 'manual'`) so every hop can be checked before a credential or a request body is forwarded to it. `fetch`'s default unconditional following is **not** used.
 
-| Rule                       | Behaviour                                                                                                                                |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| Hop limit                  | At most **5** redirects. The 6th fails with `STEP_EXECUTION_FAILED`.                                                                     |
-| Protocol downgrade         | An `https:` → `http:` hop is **refused**; the request is never sent in cleartext.                                                        |
-| Non-http(s) protocol       | A hop to `ftp:`, `file:`, `data:`, … is **refused**.                                                                                     |
-| Cross-origin credentials   | `Authorization`, `Cookie`, `Proxy-Authorization` and `X-Api-Key` are dropped as soon as a hop leaves the origin of the configured `url`. |
-| `303`                      | Becomes `GET`, body dropped (RFC 9110).                                                                                                  |
-| `301` / `302`              | `POST` becomes `GET`, body dropped. `GET`, `PUT`, `PATCH` and `DELETE` are preserved.                                                    |
-| `307` / `308`              | Method and body preserved.                                                                                                               |
-| Missing / invalid Location | Fails with `STEP_EXECUTION_FAILED`.                                                                                                      |
+| Rule                       | Behaviour                                                                                                                                                                                                                                         |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Hop limit                  | At most **5** redirects. The 6th fails with `STEP_EXECUTION_FAILED`.                                                                                                                                                                              |
+| Protocol downgrade         | An `https:` → `http:` hop is **refused**; the request is never sent in cleartext.                                                                                                                                                                 |
+| Non-http(s) protocol       | A hop to `ftp:`, `file:`, `data:`, … is **refused**.                                                                                                                                                                                              |
+| Cross-origin credentials   | Every credential-style header (`Authorization`, `Cookie`, `Proxy-Authorization`, `X-Api-Key`, `Api-Key`, `X-Auth-Token`, `X-Goog-Api-Key`, `Ocp-Apim-Subscription-Key`, …) is dropped as soon as a hop leaves the origin of the configured `url`. |
+| `303`                      | Becomes `GET`, body dropped (RFC 9110).                                                                                                                                                                                                           |
+| `301` / `302`              | `POST` becomes `GET`, body dropped. `GET`, `PUT`, `PATCH` and `DELETE` are preserved.                                                                                                                                                             |
+| `307` / `308`              | Method and body preserved.                                                                                                                                                                                                                        |
+| Missing / invalid Location | Fails with `STEP_EXECUTION_FAILED`.                                                                                                                                                                                                               |
 
 Cross-origin **https** redirects are still followed — only the credential headers are removed. If a second origin genuinely needs credentials, add an explicit second step targeting it. A `307` or `308` also replays the request body to the new origin, so do not send a secret in the body to a URL that could redirect elsewhere; restrict destinations with the host allow-list below.
 
@@ -190,7 +190,11 @@ All execution errors include the target URL and method in the error context for 
 
 A `POST`, `PUT`, `PATCH` or `DELETE` that fails **after the request was sent** (timeout, dropped connection, a response whose body cannot be read) carries `context.outcomeUnknown: true`: the server may have acted even though no usable response arrived. Check the target before re-running the step, or the retry may repeat the write. `GET` is never flagged, and neither is a refused redirect (the server did answer).
 
-Error text is bounded and redacted: before a network error message reaches the error message or `.cause`, the values of your credential headers (`Authorization`, `Cookie`, `Proxy-Authorization`, `X-Api-Key`, including the bare token after a scheme such as `Bearer`) are replaced with `[redacted]`, then the text is cut to 500 characters. The `.cause` is a fresh `Error`; the original is never re-attached.
+Error text is bounded and redacted: before a network error message reaches the error message or `.cause`, the values of your credential-style headers (the same pattern as the redirect rule above, including the bare token after a scheme such as `Bearer` when it is at least 8 characters) are replaced with `[redacted]`, then the text is cut to 500 characters. The `.cause` is a fresh `Error`; the original is never re-attached.
+
+A `url` containing `user:password@`, an invalid header name or value, and a redirect `Location` containing credentials are all rejected before anything is sent (and never flagged `outcomeUnknown`); the value is not echoed. A URL echoed in an error message or context has its query string replaced with `?[redacted]`, so a token in the query is not leaked; headers remain the right place for credentials.
+
+To make the engine refuse to repeat a possibly-completed write, set `retry: { attempts: N, delayMs: …, onUnknownOutcome: stop }` on the step.
 
 ## Notes
 

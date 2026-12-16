@@ -1380,7 +1380,8 @@ describe('SendMessageNode', () => {
       const error = caught as CogniPipeError;
       expect(error.code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
       expect(error.message).toContain('timed out after 30000ms');
-      expect(error.context).toEqual({ timeoutMs: 30_000 });
+      // The request was sent, so the message may already have been posted.
+      expect(error.context).toEqual({ timeoutMs: 30_000, outcomeUnknown: true });
       expect(jest.getTimerCount()).toBe(0);
       expectNoWebhookLeak(error);
     });
@@ -1430,7 +1431,8 @@ describe('SendMessageNode', () => {
       const error = caught as CogniPipeError;
       expect(error.code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
       expect(error.message).toContain('timed out after 30000ms');
-      expect(error.context).toEqual({ timeoutMs: 30_000 });
+      // The request was sent, so the message may already have been posted.
+      expect(error.context).toEqual({ timeoutMs: 30_000, outcomeUnknown: true });
       expectNoWebhookLeak(error);
     });
 
@@ -1655,7 +1657,7 @@ describe('SendMessageNode', () => {
       expect(error.code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
       expect(error.message).toBe('Discord returned a response that could not be parsed as JSON.');
       expect((error.cause as Error).message).toBe('Discord response body is not valid JSON.');
-      expect(error.context).toEqual({ status: 200 });
+      expect(error.context).toEqual({ status: 200, outcomeUnknown: true });
       expect(errorSurface(error)).not.toContain(fragment);
       expect(errorSurface(error)).not.toContain(TOKEN);
       expectNoWebhookLeak(error);

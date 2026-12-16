@@ -27,4 +27,20 @@ describe('redaction edge cases', () => {
 
     expect(describeReceived(hostile)).toBe('[Array]');
   });
+
+  it('merges overlapping secrets regardless of order', () => {
+    expect(redactSecrets('abcdefghZZZZ', ['abcdefgh', 'efghZZZZ'])).toBe('[redacted]');
+    expect(redactSecrets('abcdefghZZZZ', ['efghZZZZ', 'abcdefgh'])).toBe('[redacted]');
+  });
+
+  it('merges self-overlapping matches and keeps separate matches apart', () => {
+    expect(redactSecrets('aaa', ['aa'])).toBe('[redacted]');
+    expect(redactSecrets('x abc y abc z', ['abc'])).toBe('x [redacted] y [redacted] z');
+  });
+
+  it('masks URL credentials that contain whitespace', () => {
+    expect(describeReceived('https://user:pa ss@host.example')).toBe(
+      'https://[redacted]@host.example',
+    );
+  });
 });

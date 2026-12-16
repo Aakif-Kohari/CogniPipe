@@ -26,8 +26,8 @@ import { z } from 'zod';
 export const RateLimitPolicySchema = z.object({
   /** Maximum retry attempts after a 429. Between 1 and 10. */
   maxRetries: z.number().int().min(1).max(10),
-  /** Base delay before the first retry, doubled on each later retry. Minimum 100 ms. */
-  initialDelayMs: z.number().int().min(100),
+  /** Base delay before the first retry, doubled on each later retry. 100–60 000 ms. */
+  initialDelayMs: z.number().int().min(100).max(60_000),
   /** Honour the provider's `Retry-After` header. Defaults to true when omitted. */
   respectRetryAfter: z.boolean().optional(),
 });

@@ -152,8 +152,9 @@ This confirms packages were published by the authenticated CI/CD pipeline and ha
 | Slack        | `@cognipipe/node-slack`     | 🔒 Implemented (not yet published) | postMessage, postToThread                          |
 | GitHub       | `@cognipipe/node-github`    | 🔒 Implemented (not yet published) | list-issues, get-pr, create-comment                |
 | Transform    | `@cognipipe/node-transform` | 🔒 Implemented (not yet published) | pick, parseCsv, template                           |
+| Discord      | `@cognipipe/node-discord`   | 🔒 Implemented (not yet published) | Webhook messages, embeds                           |
 
-> **Note:** `@cognipipe/node-http` is the only published node. OpenAI, Anthropic, Slack, GitHub and Transform are fully implemented and reviewed, but not yet published to npm — they are pending the one-time bootstrap publish.
+> **Note:** `@cognipipe/node-http` is the only published node. OpenAI, Anthropic, Slack, GitHub, Transform and Discord are fully implemented and reviewed, but not yet published to npm — they are pending the one-time bootstrap publish.
 
 > **Want a new node?**
 > [Request one](https://github.com/Aakif-Kohari/CogniPipe/issues/new?template=node_request.yml)

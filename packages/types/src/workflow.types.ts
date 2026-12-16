@@ -127,4 +127,12 @@ export interface RetryConfig {
    * Defaults to a constant delay when omitted.
    */
   backoff?: 'linear' | 'exponential';
+
+  /**
+   * What to do when a failed attempt reports `context.outcomeUnknown === true`: the write may
+   * already have taken effect. `'retry'` (the default) retries as usual; `'stop'` fails at once so
+   * a possibly-completed write is never repeated. Recommended for non-idempotent writes such as
+   * messages, comments and POST requests.
+   */
+  onUnknownOutcome?: 'retry' | 'stop';
 }

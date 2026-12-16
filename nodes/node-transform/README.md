@@ -30,8 +30,7 @@ Two engine behaviors shape this node's config:
 1. **`{{ }}` values arrive as text.** `WorkflowExecutor` resolves every `{{ }}`
    expression in a step's config _before_ the node runs. A value interpolated
    into `input` is therefore a string — the engine coerces resolved values with
-   `String()`, so an object arrives as `[object Object]` and an array is
-   comma-joined. To receive the **live** value instead, the node can read it
+   `String()` for scalars, and objects and arrays arrive as JSON text. To receive the **live** value instead, the node can read it
    from the execution context itself: put the path in `inputPath` (or
    `dataPath`), **without** `{{ }}` around it.
 2. **`{{ }}` is reserved for the engine.** It throws on any expression it

@@ -68,6 +68,58 @@ describe('RateLimitError', () => {
   });
 });
 
+describe('Retry-After ceiling', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it('refuses a wait longer than 300 s without sleeping or retrying', async () => {
+    const limited = new RateLimitError('slow', '400');
+    const fn = jest.fn<Promise<string>, []>().mockRejectedValue(limited);
+
+    const err: unknown = await RetryManager.execute(fn, {
+      maxRetries: 3,
+      initialDelayMs: 100,
+    }).catch((e: unknown) => e);
+
+    expect(isCogniPipeError(err)).toBe(true);
+    if (!isCogniPipeError(err)) {
+      return;
+    }
+    expect(err.code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+    expect(err.message).toContain('400s');
+    expect(err.cause).toBe(limited);
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('refuses an over-long wait reported by a non-Error 429 object, with no cause', async () => {
+    const fn = jest
+      .fn<Promise<string>, []>()
+      .mockRejectedValue({ status: 429, retryAfterHeader: '400' });
+
+    const err: unknown = await RetryManager.execute(fn, {
+      maxRetries: 3,
+      initialDelayMs: 100,
+    }).catch((e: unknown) => e);
+
+    expect(isCogniPipeError(err) && err.cause === undefined).toBe(true);
+  });
+
+  it('honours a wait of exactly 300 s', async () => {
+    const fn = jest
+      .fn<Promise<string>, []>()
+      .mockRejectedValueOnce(new RateLimitError('slow', '300'))
+      .mockResolvedValueOnce('ok');
+
+    const pending = RetryManager.execute(fn, { maxRetries: 1, initialDelayMs: 100 });
+    await jest.advanceTimersByTimeAsync(299_999);
+    expect(fn).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1);
+
+    await expect(pending).resolves.toBe('ok');
+  });
+});
+
 describe('RateLimitPolicySchema', () => {
   it('accepts a minimal valid policy', () => {
     expect(RateLimitPolicySchema.parse({ maxRetries: 3, initialDelayMs: 1000 })).toEqual({
@@ -91,6 +143,7 @@ describe('RateLimitPolicySchema', () => {
     ['maxRetries above 10', { maxRetries: 11, initialDelayMs: 1000 }],
     ['a fractional maxRetries', { maxRetries: 1.5, initialDelayMs: 1000 }],
     ['initialDelayMs below 100', { maxRetries: 3, initialDelayMs: 99 }],
+    ['initialDelayMs above 60000', { maxRetries: 3, initialDelayMs: 60_001 }],
     ['a fractional initialDelayMs', { maxRetries: 3, initialDelayMs: 100.5 }],
     ['a missing maxRetries', { initialDelayMs: 1000 }],
     ['a missing initialDelayMs', { maxRetries: 3 }],

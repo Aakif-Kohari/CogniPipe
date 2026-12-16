@@ -58,6 +58,9 @@ export class RateLimitError extends Error implements RateLimitAwareError {
   }
 }
 
+/** Longest provider-requested wait that is honoured. Beyond this the step fails instead of sleeping. */
+export const MAX_RETRY_AFTER_MS = 5 * 60_000;
+
 // delay-seconds per RFC 9110 §10.2.3: one or more digits, no sign, no fraction.
 const DELAY_SECONDS_PATTERN = /^\d+$/;
 
@@ -175,6 +178,16 @@ export const RetryManager = {
 
         if (shouldRespectRetryAfter && error.retryAfterHeader) {
           delayMs = parseRetryAfter(error.retryAfterHeader);
+          if (delayMs !== null && delayMs > MAX_RETRY_AFTER_MS) {
+            throw new CogniPipeError(
+              `RetryManager: the provider asked for a ${Math.ceil(delayMs / 1000)}s wait, longer than the ${MAX_RETRY_AFTER_MS / 1000}s maximum. Not retrying.`,
+              {
+                code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+                context: { retryAfterMs: delayMs, maxRetryAfterMs: MAX_RETRY_AFTER_MS },
+                cause: err instanceof Error ? err : undefined,
+              },
+            );
+          }
         }
 
         // Malformed/absent header, or respectRetryAfter disabled — exponential fallback.

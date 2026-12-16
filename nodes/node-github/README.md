@@ -61,10 +61,10 @@ steps:
       reason: not_planned
 ```
 
-> **Interpolate `text`, not `issues`.** The engine's `{{ }}` interpolation converts values with
-> `String()`, so `{{ steps.fetch-issues.output.issues }}` — an array of objects — becomes
-> `[object Object]` inside a prompt. `list-issues` therefore also returns `text`, a pre-formatted
-> string that is safe to interpolate.
+> **Interpolate `text`, not `issues`.** The engine's `{{ }}` interpolation renders objects and arrays
+> as JSON, so `{{ steps.fetch-issues.output.issues }}` would inject the whole JSON array, bodies
+> included, into a prompt. `list-issues` therefore also returns `text`, a compact pre-formatted
+> string (`#<number> [<state>] <title>` per line) that is the better thing to interpolate.
 
 ### Config
 
@@ -263,8 +263,8 @@ The node does not retry unless you opt in. Two mechanisms exist:
 - **`rateLimitPolicy`** (node config: `{ maxRetries, initialDelayMs, respectRetryAfter? }`) retries only
   responses GitHub documents as "wait, then retry": HTTP 429, and a 403 that carries `Retry-After` or names the
   secondary rate limit. It backs off exponentially and honours `Retry-After` unless `respectRetryAfter: false`;
-  a secondary-limit response without `Retry-After` waits 60 seconds, as GitHub asks (`respectRetryAfter: false` turns this wait off too).
-  A primary-quota 403 (`x-ratelimit-remaining: 0`, reset up to an hour away) is **not** retried. Nothing was
+  a secondary-limit response without `Retry-After` waits 60 seconds, as GitHub asks (`respectRetryAfter: false` turns this wait off too). `initialDelayMs` is 100–60 000 and a `Retry-After` above 300 s fails the step instead of waiting.
+  A primary-quota 403 (`x-ratelimit-remaining: 0`, reset up to an hour away) is **not** retried when neither `Retry-After` nor secondary-limit text is present (a 403 carrying either is retried). Nothing was
   performed on these responses, so this is safe for every action, including `create-comment` and `create-issue`.
 - **`retry:`** (step level) re-runs the whole call after any failure. `create-comment` is
   **not idempotent**: if GitHub accepts the POST but the response is lost or unreadable (timeout,
@@ -273,7 +273,8 @@ The node does not retry unless you opt in. Two mechanisms exist:
   acceptable. A failed `create-comment` or `create-issue` whose request may have been performed
   (timeout, dropped connection, HTTP 5xx, an unreadable or unexpected success response) carries
   `context.outcomeUnknown: true`; check the repository before retrying. `close-issue`, `list-issues`, `get-pr` and
-  4xx/429 failures are never flagged.
+  4xx/429 failures are never flagged. To make the engine itself refuse to repeat such a write, set
+  `retry: { …, onUnknownOutcome: stop }` on the step.
 
 `create-issue` is **not idempotent** either: if GitHub creates the issue but the response is lost,
 the step fails and a workflow retry creates a **duplicate issue**. **Do not configure `retry:` on a

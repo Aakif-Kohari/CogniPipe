@@ -20,7 +20,14 @@ import {
   defineConfig,
 } from '@cognipipe/sdk';
 import type { IExecutionContext, NodeConfig, NodeOutput } from '@cognipipe/types';
-import { CogniPipeError, COGNIPIPE_ERROR_CODES, isCogniPipeError } from '@cognipipe/core';
+import {
+  CogniPipeError,
+  COGNIPIPE_ERROR_CODES,
+  OUTCOME_UNKNOWN_CONTEXT_KEY,
+  excerpt,
+  isCogniPipeError,
+  redactSecrets,
+} from '@cognipipe/core';
 import { URL } from 'node:url';
 import { z } from 'zod';
 
@@ -262,6 +269,12 @@ const MAX_ERROR_BODY_CHARS = 500;
 const REDACTED = '[redacted]';
 
 /**
+ * Marks a failure after the request was sent, when Discord may still have posted the message.
+ * Every Discord send is a non-idempotent POST, so a blind retry could post it twice.
+ */
+const UNKNOWN_OUTCOME = { [OUTCOME_UNKNOWN_CONTEXT_KEY]: true } as const;
+
+/**
  * Hosts Discord actually serves webhooks from. The check is exact (not a
  * suffix match), so lookalike hosts such as `discord.com.evil.example` fail.
  */
@@ -332,14 +345,6 @@ interface WebhookSecrets {
   token: string;
 }
 
-/** Bounds sanitized text so a large body cannot flood logs; message size only. */
-function truncateErrorText(text: string): string {
-  if (text.length <= MAX_ERROR_BODY_CHARS) {
-    return text;
-  }
-  return `${text.slice(0, MAX_ERROR_BODY_CHARS)}… [truncated, ${text.length - MAX_ERROR_BODY_CHARS} more characters]`;
-}
-
 /**
  * Prepares outside text (a response body, a network error) for an error
  * surface. Redaction runs strictly **before** truncation, so truncation can
@@ -354,17 +359,13 @@ function truncateErrorText(text: string): string {
  * class entirely by never attaching parser errors (see sendWebhookMessage).
  */
 function safeErrorText(text: string, secrets: WebhookSecrets): string {
-  let redacted = text;
-  // Empty needles are skipped: splitting on '' would insert the placeholder
-  // between every character. readWebhookUrl() never produces one.
-  const needles = [secrets.requestUrl, secrets.url, secrets.token].filter(
-    needle => needle.length > 0,
+  // redactSecrets skips empty needles and merges overlapping matches (the full URL contains the
+  // token), then the Discord-specific structural path scrub runs before the length bound.
+  const redacted = redactSecrets(text, [secrets.requestUrl, secrets.url, secrets.token]).replace(
+    WEBHOOK_PATH_SCRUB_PATTERN,
+    `api/webhooks/${REDACTED}`,
   );
-  for (const needle of needles) {
-    redacted = redacted.split(needle).join(REDACTED);
-  }
-  redacted = redacted.replace(WEBHOOK_PATH_SCRUB_PATTERN, `api/webhooks/${REDACTED}`);
-  return truncateErrorText(redacted);
+  return excerpt(redacted, MAX_ERROR_BODY_CHARS);
 }
 
 /**
@@ -479,7 +480,7 @@ function toRequestError(
   if (isAbortError(err, signal)) {
     return new CogniPipeError(`Discord webhook request timed out after ${DEFAULT_TIMEOUT_MS}ms.`, {
       code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-      context: { timeoutMs: DEFAULT_TIMEOUT_MS },
+      context: { timeoutMs: DEFAULT_TIMEOUT_MS, ...UNKNOWN_OUTCOME },
       cause: sanitizeCause(err, secrets),
     });
   }
@@ -502,6 +503,7 @@ function toRequestError(
   }
   return new CogniPipeError(`Discord webhook request failed: ${safeErrorText(detail, secrets)}`, {
     code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+    context: { ...UNKNOWN_OUTCOME },
     cause: sanitizeCause(err, secrets),
   });
 }
@@ -729,10 +731,19 @@ async function sendWebhookMessage(cfg: ValidatedConfig): Promise<SendMessageNode
         // (and the message body) to wherever the redirect points.
         redirect: 'manual',
       });
+    } catch (err) {
+      throw toRequestError(err, controller.signal, secrets);
+    }
+    try {
       // Read the body while the timeout is still armed so a stalled body can't hang the step.
       responseText = await response.text();
     } catch (err) {
-      throw toRequestError(err, controller.signal, secrets);
+      // On an error status the status already says what happened (a 401 is a definite
+      // rejection), even if the body then stalled until the timeout.
+      if (response.ok) {
+        throw toRequestError(err, controller.signal, secrets);
+      }
+      responseText = '[response body could not be read]';
     }
   } finally {
     clearTimeout(timeoutId);
@@ -780,7 +791,8 @@ async function sendWebhookMessage(cfg: ValidatedConfig): Promise<SendMessageNode
       `Discord webhook request failed with HTTP ${response.status}: ${detail}.${hint}`,
       {
         code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-        context: { status: response.status },
+        // A 5xx may have been produced after Discord had already stored the message.
+        context: { status: response.status, ...(response.status >= 500 ? UNKNOWN_OUTCOME : {}) },
       },
     );
   }
@@ -794,7 +806,7 @@ async function sendWebhookMessage(cfg: ValidatedConfig): Promise<SendMessageNode
       'Discord returned an empty successful response (no message object). The message may have been posted; check the channel before retrying to avoid a duplicate.',
       {
         code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-        context: { status: response.status },
+        context: { status: response.status, ...UNKNOWN_OUTCOME },
       },
     );
   }
@@ -811,7 +823,7 @@ async function sendWebhookMessage(cfg: ValidatedConfig): Promise<SendMessageNode
     // surface clean; only the HTTP status is surfaced.
     throw new CogniPipeError('Discord returned a response that could not be parsed as JSON.', {
       code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-      context: { status: response.status },
+      context: { status: response.status, ...UNKNOWN_OUTCOME },
       cause: new Error('Discord response body is not valid JSON.'),
     });
   }
@@ -820,7 +832,11 @@ async function sendWebhookMessage(cfg: ValidatedConfig): Promise<SendMessageNode
   if (result === undefined) {
     throw new CogniPipeError('Discord returned an unexpected response (expected a JSON object).', {
       code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-      context: { status: response.status, body: safeErrorText(responseText, secrets) },
+      context: {
+        status: response.status,
+        body: safeErrorText(responseText, secrets),
+        ...UNKNOWN_OUTCOME,
+      },
     });
   }
 
@@ -839,7 +855,11 @@ async function sendWebhookMessage(cfg: ValidatedConfig): Promise<SendMessageNode
       'Discord returned an incomplete response: expected string "id" and "channel_id" fields.',
       {
         code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-        context: { status: response.status, body: safeErrorText(responseText, secrets) },
+        context: {
+          status: response.status,
+          body: safeErrorText(responseText, secrets),
+          ...UNKNOWN_OUTCOME,
+        },
       },
     );
   }

@@ -188,15 +188,139 @@ describe.each(cases)('$name hardening', testCase => {
   });
 
   describe('request hygiene', () => {
-    it('asks fetch to fail on a redirect instead of following it with the API key', async () => {
+    it('never lets fetch follow a redirect with the API key', async () => {
       const fetchMock = queueFetch(mockRes({ body: testCase.success }));
 
       await testCase.makeNode().execute(testCase.config, mockCtx);
 
       expect(fetchMock).toHaveBeenCalledWith(
         expect.any(String),
-        expect.objectContaining({ redirect: 'error' }),
+        expect.objectContaining({ redirect: 'manual' }),
       );
+    });
+
+    it('rejects a 3xx explicitly, without an outcomeUnknown flag', async () => {
+      const fetchMock = queueFetch(
+        mockRes({ status: 302, headers: { location: 'https://evil.example/' } }),
+      );
+
+      const err = await failure(testCase);
+
+      expect(err.code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+      expect(err.message).toContain('redirect');
+      expect(err.message).toContain('302');
+      expect(err.context?.['outcomeUnknown']).toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('tolerates a redirect body whose cancel() throws', async () => {
+      const res = mockRes({ status: 307, headers: { location: 'https://evil.example/' } });
+      (res as unknown as { body: unknown }).body = {
+        cancel: () => {
+          throw new Error('stream already consumed');
+        },
+      };
+      queueFetch(res);
+
+      expect((await failure(testCase)).message).toContain('redirect');
+    });
+
+    it('swallows a rejected cancel() on a redirect body', async () => {
+      const res = mockRes({ status: 307, headers: { location: 'https://evil.example/' } });
+      (res as unknown as { body: unknown }).body = {
+        cancel: () => Promise.reject(new Error('stream already destroyed')),
+      };
+      queueFetch(res);
+
+      expect((await failure(testCase)).message).toContain('redirect');
+    });
+
+    it('trims the key and redacts the trimmed value a server echoes back', async () => {
+      process.env[testCase.keyEnv] = `  ${KEY}  `;
+      queueFetch(mockRes({ status: 401, body: `Incorrect API key provided: ${KEY}` }));
+
+      const err = await failure(testCase);
+
+      expect(err.message).not.toContain(KEY);
+      expect(err.message).toContain('[redacted]');
+    });
+
+    it('rejects a key with an internal newline before any request is made', async () => {
+      process.env[testCase.keyEnv] = 'sk-abc\ndef';
+      const fetchMock = queueFetch(mockRes({ body: testCase.success }));
+
+      const err = await failure(testCase);
+
+      expect(err.code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+      expect(err.context?.['outcomeUnknown']).toBeUndefined();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('never echoes parser text that contains a partial key', async () => {
+      const res = mockRes();
+      res.json = async () => {
+        throw new SyntaxError(`Unexpected token near "${KEY.slice(0, 10)}" is not valid JSON`);
+      };
+      queueFetch(res);
+
+      const err = await failure(testCase);
+
+      expect(err.message).toContain('could not be parsed as JSON');
+      expect(err.message).not.toContain(KEY.slice(0, 10));
+      expect((err.cause as Error).message).not.toContain(KEY.slice(0, 10));
+      expect((err.cause as Error).name).toBe('SyntaxError');
+    });
+
+    it('still reports a non-SyntaxError decode failure, redacted', async () => {
+      const res = mockRes();
+      res.json = async () => {
+        throw new Error(`decode failed for ${KEY}`);
+      };
+      queueFetch(res);
+
+      const err = await failure(testCase);
+
+      expect(err.message).toContain('could not be parsed as JSON: decode failed');
+      expect(err.message).not.toContain(KEY);
+    });
+
+    it('records only the host, never the full baseUrl, in a timeout context', async () => {
+      global.fetch = jest
+        .fn()
+        .mockRejectedValue(new DOMException('Aborted', 'AbortError')) as unknown as typeof fetch;
+
+      const err = await failure(testCase, {
+        ...testCase.config,
+        baseUrl: 'https://gateway.example/v1?token=abc123',
+      } as NodeConfig);
+
+      expect(err.message).toContain('timed out');
+      expect(err.context?.['host']).toBe('gateway.example');
+      expect(JSON.stringify(err.context)).not.toContain('abc123');
+    });
+
+    it('aborts a stalled error-body read at the 30 s deadline and keeps the status', async () => {
+      jest.useFakeTimers();
+      let signal: AbortSignal | undefined;
+      const res = mockRes({ status: 401 });
+      res.text = () =>
+        new Promise<string>((_resolve, reject) => {
+          signal?.addEventListener('abort', () =>
+            reject(new DOMException('Aborted', 'AbortError')),
+          );
+        });
+      global.fetch = jest.fn().mockImplementation((_url: unknown, init: unknown) => {
+        signal = (init as RequestInit).signal ?? undefined;
+        return Promise.resolve(res);
+      }) as unknown as typeof fetch;
+
+      const pending = failure(testCase);
+      await jest.advanceTimersByTimeAsync(30_000);
+      const err = await pending;
+      jest.useRealTimers();
+
+      expect(err.message).toContain('returned 401');
+      expect(err.context?.['outcomeUnknown']).toBeUndefined();
     });
 
     it('scrubs the API key from a transport error and rebuilds the cause', async () => {

@@ -25,6 +25,9 @@ export const RetryConfigSchema = z.object({
   backoff: z
     .enum(['linear', 'exponential'], 'Step retry backoff mode must be linear or exponential')
     .optional(),
+  onUnknownOutcome: z
+    .enum(['retry', 'stop'], 'Step retry onUnknownOutcome must be retry or stop')
+    .optional(),
 });
 
 /**

@@ -1234,8 +1234,8 @@ describe('GitHubNode', () => {
       }
     });
 
-    it('throws STEP_EXECUTION_FAILED with the abort as cause when the request times out', async () => {
-      expect.assertions(5);
+    it('throws STEP_EXECUTION_FAILED with a sanitized abort as cause when the request times out', async () => {
+      expect.assertions(6);
       jest.useFakeTimers();
       global.fetch = jest.fn().mockImplementation((_url: string, init?: RequestInit) => {
         return new Promise((_resolve, reject) => {
@@ -1254,7 +1254,9 @@ describe('GitHubNode', () => {
         expect(isCogniPipeError(err)).toBe(true);
         expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
         expect((err as CogniPipeError).message).toContain('timed out after 30000ms');
-        expect((err as CogniPipeError).cause).toBeInstanceOf(DOMException);
+        // A sanitized copy keeps the name without retaining the original object.
+        expect((err as CogniPipeError).cause).toMatchObject({ name: 'AbortError' });
+        expect((err as CogniPipeError).cause).not.toBeInstanceOf(DOMException);
       }
 
       expect(jest.getTimerCount()).toBe(0);

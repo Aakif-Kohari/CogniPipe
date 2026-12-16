@@ -109,7 +109,7 @@ describe('WorkflowExecutor outcomeUnknown', () => {
   });
 
   it('flags the step:error event before run() rejects for a fatal step, keeping the original error as cause', async () => {
-    expect.assertions(4);
+    expect.assertions(6);
     const executor = createExecutor();
     const events = recordAll(executor);
     const thrown = unknownOutcomeError();
@@ -122,6 +122,9 @@ describe('WorkflowExecutor outcomeUnknown', () => {
       expect(isCogniPipeError(err)).toBe(true);
       if (isCogniPipeError(err)) {
         expect(err.cause).toBe(thrown);
+        // The rejection itself carries the flag and the run id, so callers need no listener.
+        expect(err.context).toMatchObject({ outcomeUnknown: true, stepName: 'post' });
+        expect(String(err.context?.['runId'])).toMatch(UUID_V4);
       }
     }
 
@@ -193,5 +196,70 @@ describe('WorkflowExecutor outcomeUnknown across retries', () => {
     );
 
     expect(at(result.stepErrors, 0).outcomeUnknown).toBe(true);
+  });
+});
+
+describe('WorkflowExecutor retry.onUnknownOutcome', () => {
+  function writeNode(counter: { calls: number }): new () => IBaseNode {
+    return class implements IBaseNode {
+      async execute(_config: NodeConfig, _ctx: IExecutionContext): Promise<NodeOutput> {
+        counter.calls += 1;
+        throw unknownOutcomeError();
+      }
+    };
+  }
+
+  it.each([
+    ['stop', 1],
+    ['retry', 3],
+    [undefined, 3],
+  ] as const)('onUnknownOutcome=%s makes %i attempt(s)', async (mode, expected) => {
+    const counter = { calls: 0 };
+    const registry = new NodeRegistry();
+    registry.register('@cognipipe/node-write', writeNode(counter));
+
+    await new WorkflowExecutor(registry).run(
+      buildWorkflow([
+        {
+          name: 'write',
+          uses: '@cognipipe/node-write',
+          config: {},
+          continueOnError: true,
+          retry: {
+            attempts: 3,
+            delayMs: 0,
+            ...(mode !== undefined ? { onUnknownOutcome: mode } : {}),
+          },
+        },
+      ]),
+    );
+
+    expect(counter.calls).toBe(expected);
+  });
+
+  it('still retries an ordinary failure when set to stop', async () => {
+    let calls = 0;
+    class Flaky implements IBaseNode {
+      async execute(_config: NodeConfig, _ctx: IExecutionContext): Promise<NodeOutput> {
+        calls += 1;
+        throw new Error('definite failure');
+      }
+    }
+    const registry = new NodeRegistry();
+    registry.register('@cognipipe/node-flaky', Flaky);
+
+    await new WorkflowExecutor(registry).run(
+      buildWorkflow([
+        {
+          name: 'w',
+          uses: '@cognipipe/node-flaky',
+          config: {},
+          continueOnError: true,
+          retry: { attempts: 3, delayMs: 0, onUnknownOutcome: 'stop' },
+        },
+      ]),
+    );
+
+    expect(calls).toBe(3);
   });
 });

@@ -139,6 +139,8 @@ jobs:
                   ``,
                   `GitHub did not let me assign you automatically (this happens for contributors who are not yet collaborators). **A maintainer will assign you manually** — you can start working now.`,
                   ``,
+                  `cc @${context.repo.owner} — please assign @${commenter} manually. The 48-hour clock starts when that assignment is made.`,
+                  ``,
                   `> *This message was sent automatically by CogniPipeBot.*`,
                 ].join(`\n`),
               });

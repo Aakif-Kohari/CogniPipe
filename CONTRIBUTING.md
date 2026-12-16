@@ -76,6 +76,7 @@ When you claim an issue, you have **48 hours** to link a Draft PR or commit.
 
 - Request an extension by replying on the issue - always granted for genuine effort.
 - No response - automatic unassignment so others can contribute.
+- If the bot could not assign you automatically, a maintainer assigns you by hand and the 48 hours start from that assignment.
 
 ---
 
@@ -128,7 +129,8 @@ Rules for every AI provider node:
 5. Return a fully populated `aiMeta`; if metadata is unavailable, throw `STEP_EXECUTION_FAILED` rather than returning `undefined` fields.
 6. In v1, `fallbackUsed` is `false` and `completionReason` is `'success'`.
 7. Before reading the key or sending a request, call `assertCredentialEnvAllowed(config.apiKeyEnv, …)` and `assertCredentialHostAllowed(baseUrl, …)` from `@cognipipe/sdk`. Both do nothing unless the operator set `COGNIPIPE_ALLOWED_ENV_VARS` / `COGNIPIPE_ALLOWED_HOSTS`.
-8. Retries on HTTP 429 are opt-in. Take a `rateLimitPolicy: RateLimitPolicySchema.optional()` config field, throw `RateLimitError` on a 429, and run the request through `RetryManager.execute()` only when the policy is set.
+8. Retries on HTTP 429 are opt-in. Take a `rateLimitPolicy: RateLimitPolicySchema.optional()` config field (`maxRetries` 1–10, `initialDelayMs` 100–60 000), throw `RateLimitError` on a 429 **only when the policy is set**, and run the request through `RetryManager.execute()` only then. Without a policy a 429 is an ordinary `STEP_EXECUTION_FAILED`. A provider `Retry-After` longer than 300 s fails the step instead of being slept through.
+9. Read a header credential with `readHeaderSafeCredential()` from `@cognipipe/sdk` (it trims, and rejects whitespace, control and non-ASCII characters with `NODE_CONFIG_INVALID` before anything is sent), and redact the trimmed value. Send `redirect: 'manual'` and reject a 3xx explicitly: `redirect: 'error'` makes fetch throw before the status is visible, which would be misreported as an unknown outcome.
 
 ---
 
@@ -153,8 +155,9 @@ Rules:
 - **Redact before you truncate.** Truncating first can cut a token in half; the surviving prefix escapes redaction.
 - **Never re-attach the original error as `.cause`.** `util.inspect()` prints the whole chain; `sanitizeCause()` returns a _new_ `Error`.
 - **Bound every echoed value.** Response bodies: 500 chars. Identifiers and rejected values: 80 chars. `defineConfig()` and `BaseNode.validateConfig()` already bound `context.received` (long strings are cut, objects become a type summary, a leading `user:password@` in a URL is masked). A short sensitive scalar is still echoed, so never put a secret in a field that can be rejected.
-- **Never echo a credential-bearing URL.** Reject `user:pass@` in a `baseUrl` before the protocol check, without including the value in the message.
-- **Mark writes whose outcome you cannot know.** If a write (POST, PUT, PATCH, DELETE, a message, a comment) fails after the request was sent and no usable response came back, put `[OUTCOME_UNKNOWN_CONTEXT_KEY]: true` in the error's `context` (both exported by `@cognipipe/sdk`; `isOutcomeUnknown(err)` reads it). The engine copies it to `StepError` and to the `step:error` event, so an operator knows a re-run can repeat the write. Do not set it for an error the server clearly answered, or for a read.
+- **Never echo a credential-bearing URL.** Reject `user:pass@` in a `baseUrl` before the protocol check, without including the value in the message. Percent-encode `/`, `?`, `#` and `\` inside URL credentials: the raw forms cannot be told apart from the path, so the userinfo masker cannot remove them. Show a URL's query string as `?[redacted]` when you echo it.
+- **Never echo parser text.** A `SyntaxError` from `response.json()` quotes part of the body, which can hold a fragment of a key that exact-match redaction cannot remove. Use a fixed message and a fixed `.cause`.
+- **Mark writes whose outcome you cannot know.** If a write (POST, PUT, PATCH, DELETE, a message, a comment) fails after the request was sent and no usable response came back, put `[OUTCOME_UNKNOWN_CONTEXT_KEY]: true` in the error's `context` (both exported by `@cognipipe/sdk`; `isOutcomeUnknown(err)` reads it). The engine copies it to `StepError` and to the `step:error` event, so an operator knows a re-run can repeat the write. Do not set it for an error the server clearly answered, for a 3xx you refused, for a configuration error raised before sending, or for a read. A workflow step can opt out of repeating such a write with `retry: { attempts, delayMs, onUnknownOutcome: stop }`.
 
 ---
 

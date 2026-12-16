@@ -16,6 +16,7 @@ import {
   assertCredentialEnvAllowed,
   assertCredentialHostAllowed,
   defineConfig,
+  readHeaderSafeCredential,
 } from '@cognipipe/sdk';
 import type { IExecutionContext, NodeConfig, NodeOutput } from '@cognipipe/types';
 import {
@@ -305,7 +306,11 @@ async function sendChatPostMessage(
   // Operator policy (COGNIPIPE_ALLOWED_ENV_VARS), checked before the variable is even read.
   assertCredentialEnvAllowed(cfg.tokenEnv, { nodeLabel: 'SlackMessageNode', field: 'tokenEnv' });
 
-  const token = process.env[cfg.tokenEnv];
+  const token = readHeaderSafeCredential(
+    process.env[cfg.tokenEnv],
+    cfg.tokenEnv,
+    'SlackMessageNode',
+  );
   if (!token) {
     throw new CogniPipeError(
       `Environment variable "${cfg.tokenEnv}" is not set. SlackMessageNode requires a Slack bot token.`,
@@ -337,13 +342,28 @@ async function sendChatPostMessage(
             unfurl_links: cfg.unfurlLinks,
             ...extra,
           }),
-          // The Slack API has no reason to redirect, and following one would carry the bot token
-          // to a host the operator never approved.
-          redirect: 'error',
+          // The Slack API has no reason to redirect. 'manual' lets this node reject the 3xx
+          // explicitly: with 'error', fetch throws a generic TypeError before the status is
+          // visible, which would be misreported as an unknown-outcome write.
+          redirect: 'manual',
           signal: controller.signal,
         });
       } catch (err) {
         throw toRequestError(err, controller.signal, token);
+      }
+      if (response.status >= 300 && response.status < 400) {
+        try {
+          void response.body?.cancel().catch(() => undefined);
+        } catch {
+          // An already-consumed or mocked stream can throw here; there is nothing to recover.
+        }
+        throw new CogniPipeError(
+          `Slack API responded with a redirect (HTTP ${response.status}); redirects are not followed.`,
+          {
+            code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+            context: { status: response.status },
+          },
+        );
       }
       try {
         // Read the body while the timeout is still armed so a stalled body can't hang the step.
@@ -419,6 +439,15 @@ async function sendChatPostMessage(
   }
 
   const result = data as Record<string, unknown>;
+
+  // A body without a boolean `ok` establishes neither success nor rejection, and the request was
+  // sent: the message may have been posted.
+  if (typeof result.ok !== 'boolean') {
+    throw new CogniPipeError('Slack API returned a response without a boolean "ok" field.', {
+      code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+      context: { body: safeBodySnippet(responseText, token), ...UNKNOWN_OUTCOME },
+    });
+  }
 
   // Slack reports most failures as HTTP 200 with { ok: false, error: "..." },
   // so checking response.ok alone is not enough.

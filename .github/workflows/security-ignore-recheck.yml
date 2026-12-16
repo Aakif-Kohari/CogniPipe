@@ -6,8 +6,7 @@ on:
     - cron: '0 4 1 * *' # 1st of every month, 04:00 UTC
   workflow_dispatch:
 
-permissions:
-  issues: write
+permissions: {}
 
 # A manual run overlapping the scheduled one must not both pass the "already open?" check.
 concurrency:
@@ -18,6 +17,9 @@ jobs:
   remind:
     name: Open a reminder issue if none is open
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
     steps:
       - name: Create reminder issue
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0

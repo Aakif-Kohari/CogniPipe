@@ -30,7 +30,12 @@ export type { CogniNodeOptions } from './decorators/CogniNode.js';
 export type { NodeConfig } from '@cognipipe/types';
 export { defineConfig } from './defineConfig.js';
 export type { ConfigDefinition } from './defineConfig.js';
-export { RetryManager, RateLimitError, parseRetryAfter } from './RetryManager.js';
+export {
+  RetryManager,
+  RateLimitError,
+  parseRetryAfter,
+  MAX_RETRY_AFTER_MS,
+} from './RetryManager.js';
 export type { RateLimitAwareError } from './RetryManager.js';
 export { RateLimitPolicySchema } from './rateLimitPolicySchema.js';
 export {
@@ -38,6 +43,7 @@ export {
   ALLOWED_HOSTS_ENV,
   assertCredentialEnvAllowed,
   assertCredentialHostAllowed,
+  readHeaderSafeCredential,
 } from './credentialPolicy.js';
 export type { CredentialPolicyOptions } from './credentialPolicy.js';
 export {

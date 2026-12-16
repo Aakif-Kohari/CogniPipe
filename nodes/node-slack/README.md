@@ -163,7 +163,7 @@ echoed into a message is redacted and truncated to 500 characters.
 | Code                    | When                                                                                                                                                                                                                                                                                                                                                                                                            |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `NODE_CONFIG_INVALID`   | Missing/empty `tokenEnv` variable (the message names the variable, not a value); neither `text` nor `blocks`; empty `channel`; more than 50 blocks or a block without a string `type`; unknown `action`; `baseUrl` that is not `https://`; for `postToThread`, a missing or malformed `threadTs` (not `digits.digits`, including surrounding whitespace) or a non-boolean `replyBroadcast`. No request is sent. |
-| `STEP_EXECUTION_FAILED` | Network failure or timeout (30 s) — the original error is kept as `.cause`; HTTP 429 (message includes the `Retry-After` value); any other non-2xx status; a body that is not JSON; Slack `ok: false`; a success response missing `channel` or `ts`.                                                                                                                                                            |
+| `STEP_EXECUTION_FAILED` | Network failure or timeout (30 s) — a sanitized copy of the original error (redacted and bounded) is attached as `.cause`; HTTP 429 (message includes the `Retry-After` value); any other non-2xx status; a body that is not JSON; Slack `ok: false`; a success response missing `channel` or `ts`.                                                                                                             |
 
 ### Slack API errors
 
@@ -190,7 +190,7 @@ HTTP 429 is surfaced immediately, with Slack's `Retry-After` value in the messag
 
 - **`rateLimitPolicy`** (node config) retries **only** HTTP 429 — nothing was posted — with exponential
   backoff, using Slack's `Retry-After` unless `respectRetryAfter: false`. `maxRetries` is 1–10 and
-  `initialDelayMs` is at least 100.
+  `initialDelayMs` is 100–60 000. A provider `Retry-After` above 300 s fails the step instead of waiting.
 - **`retry:`** (step level) re-runs the whole call after any failure; see the warning below.
 
 ```yaml
@@ -204,7 +204,9 @@ config:
 
 > **Retries can duplicate messages.** `retry:` re-runs the whole call after any failure, including a
 > timeout or 5xx where Slack may already have posted the message. It is safe for HTTP 429 (nothing was
-> posted); for other failures a retry can post the message twice.
+> posted); for other failures a retry can post the message twice. Set
+> `retry: { …, onUnknownOutcome: stop }` to make the engine refuse to repeat an attempt whose
+> outcome is unknown.
 
 ## Security
 
@@ -212,8 +214,8 @@ config:
   `COGNIPIPE_ALLOWED_HOSTS` (exact hosts or `*.example.com`) in the environment that runs `cognipipe`, and the
   node refuses to read any other variable or send the bot token to any other host (`NODE_CONFIG_INVALID`). The
   policy comes from the process environment, never from the workflow file. Unset means no restriction.
-- **No redirects.** The request is sent with `redirect: 'error'`, so the bot token is never forwarded to another
-  location.
-- **Unknown outcome.** When a post fails after the request was sent — timeout, dropped connection, HTTP 5xx, or an
-  unreadable response — the error carries `context.outcomeUnknown: true`: Slack may already have posted the
+- **No redirects.** The request is sent with `redirect: 'manual'` and any 3xx response is rejected explicitly,
+  so the bot token is never forwarded to another location and the failure is never marked `outcomeUnknown`.
+- **Unknown outcome.** When a post fails after the request was sent — timeout, dropped connection, HTTP 5xx, an
+  unreadable success response, or a response without a boolean `ok` — the error carries `context.outcomeUnknown: true`: Slack may already have posted the
   message. Check the channel before retrying.

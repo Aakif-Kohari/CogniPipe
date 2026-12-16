@@ -31,7 +31,7 @@ const REDACTED = '[redacted]';
 const MAX_LABEL_CHARS = 64;
 
 /** `user:password@` at the start of a URL. Anchored, so matching stays linear on huge strings. */
-const URL_USERINFO = /^(\s*[a-z][a-z0-9+.-]*:\/\/)[^\s/?#]*@/i;
+const URL_USERINFO = /^(\s*[a-z][a-z0-9+.-]*:\/\/)[^/?#\\]*@/i;
 
 /**
  * Truncates `value` to `maxChars`, appending a marker stating how much was hidden.
@@ -62,9 +62,12 @@ export function excerpt(value: string, maxChars: number = MAX_RECEIVED_STRING_CH
 /**
  * Replaces every occurrence of each secret in `text` with `[redacted]`.
  *
- * Uses split/join rather than a RegExp: no escaping rules to get wrong, and no
- * ReDoS surface regardless of what the secret contains. Empty entries are skipped
- * so an unset environment variable can never blank out the whole message.
+ * Matches are located against the ORIGINAL text and overlapping ranges are merged before one
+ * pass builds the output. Sequential replacement leaks on overlaps: with `['abcdefgh',
+ * 'efghZZZZ']` on `'abcdefghZZZZ'`, replacing either needle first destroys the other's match and
+ * leaves a suffix behind. `indexOf` is used instead of a RegExp, so there is no escaping rule to
+ * get wrong and no ReDoS surface. Empty entries are skipped so an unset environment variable can
+ * never blank out the whole message.
  *
  * @param text - Text that may contain a secret.
  * @param secrets - Literal secret values to remove. Non-string entries are ignored.
@@ -75,18 +78,38 @@ export function excerpt(value: string, maxChars: number = MAX_RECEIVED_STRING_CH
  * ```
  */
 export function redactSecrets(text: string, secrets: readonly string[] = []): string {
-  let out = text;
+  const needles = secrets.filter(
+    (secret): secret is string => typeof secret === 'string' && secret.length > 0,
+  );
 
-  // Longest first: a secret contained in a longer one must not leave the rest of the longer one behind.
-  const ordered = secrets
-    .filter((secret): secret is string => typeof secret === 'string' && secret.length > 0)
-    .sort((a, b) => b.length - a.length);
+  const ranges: Array<[number, number]> = [];
+  for (const needle of needles) {
+    for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + 1)) {
+      ranges.push([at, at + needle.length]);
+    }
+  }
+  if (ranges.length === 0) {
+    return text;
+  }
+  ranges.sort((a, b) => a[0] - b[0]);
 
-  for (const secret of ordered) {
-    out = out.split(secret).join(REDACTED);
+  const merged: Array<[number, number]> = [];
+  for (const [start, end] of ranges) {
+    const last = merged[merged.length - 1];
+    if (last !== undefined && start <= last[1]) {
+      last[1] = Math.max(last[1], end);
+    } else {
+      merged.push([start, end]);
+    }
   }
 
-  return out;
+  let out = '';
+  let cursor = 0;
+  for (const [start, end] of merged) {
+    out += text.slice(cursor, start) + REDACTED;
+    cursor = end;
+  }
+  return out + text.slice(cursor);
 }
 
 /**

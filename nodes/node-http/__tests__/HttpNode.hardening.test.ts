@@ -297,3 +297,73 @@ describe('HttpNode answered rejections and echoed redirect schemes', () => {
     expect(String(err.context?.['protocol']).length).toBeLessThan(120);
   });
 });
+
+describe('HttpNode pre-dispatch validation', () => {
+  it('rejects an invalid header on a POST without dispatching or flagging', async () => {
+    const err = await thrownError(() =>
+      new HttpNode().execute(
+        { url: 'https://api.example.com/items', method: 'POST', headers: { 'X-Bad': 'a\nb' } },
+        mockContext,
+      ),
+    );
+
+    expect(err.code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(isOutcomeUnknown(err)).toBe(false);
+  });
+
+  it('rejects a credentialed url without echoing it', async () => {
+    const err = await thrownError(() =>
+      new HttpNode().execute(
+        { url: 'https://user:hunter2@api.example.com/x', method: 'POST' },
+        mockContext,
+      ),
+    );
+
+    expect(err.code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+    expect(JSON.stringify([err.message, err.context])).not.toContain('hunter2');
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(isOutcomeUnknown(err)).toBe(false);
+  });
+
+  it('refuses a credentialed Location without sending a second request', async () => {
+    mockFetch.mockResolvedValueOnce(redirectResponse(302, 'https://u:hunter2@api.example.com/x'));
+
+    const err = await thrownError(() =>
+      new HttpNode().execute({ url: 'https://api.example.com/start', method: 'POST' }, mockContext),
+    );
+
+    expect(err.code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+    expect(err.message).toContain('credentials');
+    expect(JSON.stringify([err.message, err.context])).not.toContain('hunter2');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(isOutcomeUnknown(err)).toBe(false);
+  });
+});
+
+describe('HttpNode echoed URLs', () => {
+  it('never shows a query string in an error message or context', async () => {
+    mockFetch.mockRejectedValueOnce(new TypeError('fetch failed'));
+
+    const err = await thrownError(() =>
+      new HttpNode().execute(
+        { url: 'https://api.example.com/items?token=abc123#frag', method: 'POST' },
+        mockContext,
+      ),
+    );
+
+    expect(err.message).toContain('https://api.example.com/items?[redacted]');
+    expect(JSON.stringify([err.message, err.context])).not.toContain('abc123');
+    expect(err.context?.['url']).toBe('https://api.example.com/items?[redacted]');
+  });
+
+  it('leaves a query-less URL exactly as configured', async () => {
+    mockFetch.mockRejectedValueOnce(new TypeError('fetch failed'));
+
+    const err = await thrownError(() =>
+      new HttpNode().execute({ url: 'https://api.example.com/items' }, mockContext),
+    );
+
+    expect(err.message).toContain('"https://api.example.com/items"');
+  });
+});
