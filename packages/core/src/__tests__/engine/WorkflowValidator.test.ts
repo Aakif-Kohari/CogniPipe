@@ -809,7 +809,7 @@ describe('WorkflowValidator', () => {
   });
 
   describe('received value bounding', () => {
-    it('truncates a very long received value in the message but keeps it whole in context', () => {
+    it('bounds a very long received value in both the message and context', () => {
       const longName = `1${'a'.repeat(9_999)}`;
       const input = {
         ...validWorkflow,
@@ -830,7 +830,10 @@ describe('WorkflowValidator', () => {
       expect(err.message).not.toContain(longName);
       expect(err.message.endsWith('.')).toBe(true);
       expect(err.message.length).toBeLessThan(300);
-      expect(err.context).toEqual({ path: 'steps[0].name', received: longName });
+      expect(err.context).toEqual({
+        path: 'steps[0].name',
+        received: `${longName.slice(0, 80)}… [truncated, 9920 more characters]`,
+      });
       expect(Object.keys(err.toJSON())).toEqual(['name', 'code', 'message', 'context']);
       expect(err.toJSON().message).toBe(err.message);
     });

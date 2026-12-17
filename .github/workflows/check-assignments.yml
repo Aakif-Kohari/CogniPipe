@@ -34,7 +34,7 @@ jobs:
             const EXTENSION_HOURS = 24;
 
             // ── Step 1: Fetch all open issues labelled 'assigned' ───────────
-            const { data: issues } = await github.rest.issues.listForRepo({
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
               owner,
               repo,
               state:    'open',
@@ -65,7 +65,7 @@ jobs:
               }
 
               // ── Step 2: Read all comments to find our machine-readable data ─
-              const { data: comments } = await github.rest.issues.listComments({
+              const comments = await github.paginate(github.rest.issues.listComments, {
                 owner,
                 repo,
                 issue_number: issueNum,
@@ -115,7 +115,7 @@ jobs:
                 }
 
                 // Detect a fresh, not-yet-handled extension request from the assignee
-                if (assignees.includes(c.user.login) && c.user.type !== 'Bot') {
+                if (c.user.login === assignee && assignees.includes(assignee) && c.user.type !== 'Bot') {
                   const bodyLower = body.toLowerCase();
                   const extensionKeywords = [
                     'extension', 'extend', 'more time', 'need more',
@@ -128,27 +128,52 @@ jobs:
                 }
               }
 
-              if (!assignedAt || !assignee) {
-                console.log(`  ⚠️  No COGNIPIPE_ASSIGNED_AT marker found — skipping.`);
+              if (!assignedAt || !assignee || !assignees.includes(assignee)) {
+                // Recover an interrupted hand-off with a fresh clock, never an old deadline.
+                const next = assignees.find(login => login !== owner);
+                if (next) {
+                  console.log(`  ⚠️  No current marker — starting the clock for @${next}.`);
+                  await github.rest.issues.createComment({
+                    owner, repo, issue_number: issueNum,
+                    body: [
+                      `<!-- COGNIPIPE_ASSIGNED_AT:${now.toISOString()}|ASSIGNEE:${next} -->`,
+                      ``,
+                      `📌 @${next} — the **48-hour clock starts now**.`,
+                    ].join(`\n`),
+                  });
+                }
                 continue;
               }
 
               // ── Step 3: Check if a PR has been linked ──────────────────────
-              const { data: timeline } = await github.rest.issues.listEventsForTimeline({
+              const timeline = await github.paginate(github.rest.issues.listEventsForTimeline, {
                 owner,
                 repo,
                 issue_number: issueNum,
                 per_page: 100,
               });
 
-              const hasPRLinked = timeline.some(
-                ev =>
-                  ev.event === 'cross-referenced' &&
-                  ev.source?.issue?.pull_request != null
-              );
+              // Progress is the assignee's own PR (open, or referenced this cycle) or commit.
+              const since = Date.parse(assignedAt);
+              const hasPRLinked = timeline.some(ev => {
+                if (ev.event === 'cross-referenced') {
+                  const source = ev.source?.issue;
+                  return (
+                    source?.pull_request != null &&
+                    source.user?.login === assignee &&
+                    (source.state === 'open' || Date.parse(ev.created_at) >= since)
+                  );
+                }
+                return (
+                  ev.event === 'referenced' &&
+                  ev.commit_id != null &&
+                  ev.actor?.login === assignee &&
+                  Date.parse(ev.created_at) >= since
+                );
+              });
 
               if (hasPRLinked) {
-                console.log(`  ✅ PR linked — no action needed.`);
+                console.log(`  ✅ PR or commit linked — no action needed.`);
                 continue;
               }
 

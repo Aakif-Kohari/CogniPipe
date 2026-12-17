@@ -31,11 +31,24 @@ import type {
   ExecutionEventName,
   ExecutionEventListener,
 } from '@cognipipe/types';
+import { randomUUID } from 'node:crypto';
 import { ExecutionContext } from './ExecutionContext.js';
 import { NodeRegistry } from './NodeRegistry.js';
 import { detectCycles } from './dag.js';
 import { CogniPipeError } from '../errors/CogniPipeError.js';
 import { COGNIPIPE_ERROR_CODES } from '../errors/errorCodes.js';
+import { isOutcomeUnknown } from '../errors/outcomeUnknown.js';
+import { describeReceived } from '../errors/redaction.js';
+
+/** True when the failure says it must not be attempted again (e.g. an over-long Retry-After). */
+function isNotRetryable(err: unknown): boolean {
+  return err instanceof CogniPipeError && err.context?.['retryable'] === false;
+}
+
+/** Redacted (URL credentials) and bounded (80 characters) copy of a workflow-file string for a diagnostic. */
+function safeText(value: string): string {
+  return String(describeReceived(value));
+}
 
 /**
  * Details of a step that failed but was allowed to continue because
@@ -46,6 +59,11 @@ export interface StepError {
   stepName: string;
   /** The error thrown while running the step (config interpolation, beforeExecute(), or execute()). */
   error: CogniPipeError | Error;
+  /**
+   * Present (and `true`) only when the node reported `context.outcomeUnknown === true`: the
+   * write may have succeeded on the other side, so re-running the step can duplicate it.
+   */
+  outcomeUnknown?: true;
 }
 
 /**
@@ -59,6 +77,11 @@ export interface ExecutionResult {
    * Empty array when all steps succeeded.
    */
   stepErrors: StepError[];
+  /**
+   * Identifier of this `run()` call (a UUID). Identical to the `runId` on every
+   * execution event the run emitted, so overlapping runs can be told apart.
+   */
+  runId: string;
 }
 
 /**
@@ -266,7 +289,8 @@ export class WorkflowExecutor {
    * A synchronous listener runs inline at the emit point, so keep it fast.
    * Listeners are registered on the executor instance and receive events from
    * every `run()` of it: events from overlapping runs (for example two scheduled
-   * jobs sharing one executor) interleave and carry no run identifier.
+   * jobs sharing one executor) interleave, and each payload's `runId` identifies
+   * which run it belongs to.
    *
    * @param event - The event name to subscribe to.
    * @param listener - Callback receiving that event's typed payload.
@@ -332,6 +356,47 @@ export class WorkflowExecutor {
   }
 
   /**
+   * Checks everything `run()` checks before executing a single step, without
+   * running anything: every step's `uses` is registered and the `dependsOn`
+   * graph has no cycle. `WorkflowScheduler.schedule()` calls this so a typo'd
+   * node type fails when the job is armed rather than at its first fire.
+   *
+   * @param config - A validated WorkflowConfig.
+   * @throws {CogniPipeError} NODE_NOT_REGISTERED if a step's `uses` is not registered.
+   * @throws {CogniPipeError} CIRCULAR_DEPENDENCY if `dependsOn` contains a cycle.
+   */
+  assertRunnable(config: WorkflowConfig): void {
+    // Every step's `uses` must be registered BEFORE any step runs: a typo in a
+    // later step must not leave earlier steps' side effects partially applied.
+    for (const step of config.steps) {
+      if (!this.#registry.has(step.uses)) {
+        // The workflow file is untrusted: bound what is echoed so a huge `uses` cannot flood logs.
+        const stepName = safeText(step.name);
+        const uses = safeText(step.uses);
+        throw new CogniPipeError(
+          `Step "${stepName}" uses "${uses}", which is not registered in the NodeRegistry. ` +
+            `Register it with registry.register('${uses}', YourNodeClass) before running the workflow.`,
+          {
+            code: COGNIPIPE_ERROR_CODES.NODE_NOT_REGISTERED,
+            context: { stepName, uses },
+          },
+        );
+      }
+    }
+
+    const cycles = detectCycles(config.steps);
+    if (cycles.length > 0) {
+      throw new CogniPipeError(
+        `Workflow "${safeText(config.name)}" has a circular dependency: ${safeText(String(cycles[0]))}. Reorganize the dependsOn graph to eliminate the cycle.`,
+        {
+          code: COGNIPIPE_ERROR_CODES.CIRCULAR_DEPENDENCY,
+          context: { cycles: cycles.map(safeText) },
+        },
+      );
+    }
+  }
+
+  /**
    * Executes a validated workflow config using DAG-based parallel scheduling.
    * Steps with no unmet `dependsOn` entries run concurrently; a step waits for
    * every entry in its own `dependsOn` to complete before it starts.
@@ -357,27 +422,11 @@ export class WorkflowExecutor {
     // step runs. This is the most important correctness property of the
     // executor — a typo in a later step must not leave earlier steps' side
     // effects (e.g. an HTTP call, a Slack message) partially applied.
-    for (const step of config.steps) {
-      if (!this.#registry.has(step.uses)) {
-        throw new CogniPipeError(
-          `Step "${step.name}" uses "${step.uses}", which is not registered in the NodeRegistry. ` +
-            `Register it with registry.register('${step.uses}', YourNodeClass) before running the workflow.`,
-          {
-            code: COGNIPIPE_ERROR_CODES.NODE_NOT_REGISTERED,
-            context: { stepName: step.name, uses: step.uses },
-          },
-        );
-      }
-    }
+    // Registration + cycle checks, both upfront, before any node instantiation or scheduling.
+    this.assertRunnable(config);
 
-    // cycle detection, also upfront, before any node instantiation or scheduling
-    const cycles = detectCycles(config.steps);
-    if (cycles.length > 0) {
-      throw new CogniPipeError(
-        `Workflow "${config.name}" has a circular dependency: ${cycles[0]}. Reorganize the dependsOn graph to eliminate the cycle.`,
-        { code: COGNIPIPE_ERROR_CODES.CIRCULAR_DEPENDENCY, context: { cycles } },
-      );
-    }
+    // One identifier per run(), stamped on every event and returned in the result.
+    const runId = randomUUID();
 
     // 2. Seed the context and prepare the accumulator for continueOnError failures.
     let ctx = new ExecutionContext(initial ?? {});
@@ -445,6 +494,8 @@ export class WorkflowExecutor {
     // for its own `dependsOn` completions, runs the step via `#runStep()`,
     // and settles its own completion signal so dependents can proceed.
     let fatalError: unknown;
+    // Every failed step whose write may have taken effect, fatal or not.
+    const unknownSteps: string[] = [];
 
     const chains = config.steps.map(step => {
       const deps = step.dependsOn ?? [];
@@ -471,12 +522,24 @@ export class WorkflowExecutor {
             throw fatalError;
           }
           try {
-            const stepError = await this.#runStep(config.name, step, ctx, scheduleContextWrite);
+            const stepError = await this.#runStep(
+              runId,
+              config.name,
+              step,
+              ctx,
+              scheduleContextWrite,
+            );
             if (stepError !== undefined) {
+              if (stepError.outcomeUnknown === true) {
+                unknownSteps.push(safeText(step.name));
+              }
               stepErrors.push(stepError);
             }
             completion.resolve();
           } catch (err) {
+            if (isOutcomeUnknown(err)) {
+              unknownSteps.push(safeText(step.name));
+            }
             if (fatalError === undefined) {
               fatalError = err;
             }
@@ -502,6 +565,18 @@ export class WorkflowExecutor {
     await writeQueue;
 
     if (fatalError !== undefined) {
+      // The rejection carries only the first fatal error, so name every other uncertain write too.
+      if (unknownSteps.length > 0 && fatalError instanceof CogniPipeError) {
+        throw new CogniPipeError(fatalError.message, {
+          code: fatalError.code,
+          context: {
+            ...fatalError.context,
+            outcomeUnknown: true,
+            outcomeUnknownSteps: unknownSteps,
+          },
+          cause: isError(fatalError.cause) ? fatalError.cause : undefined,
+        });
+      }
       throw fatalError;
     }
 
@@ -511,7 +586,7 @@ export class WorkflowExecutor {
     const order = new Map(config.steps.map((s, i) => [s.name, i]));
     stepErrors.sort((a, b) => order.get(a.stepName)! - order.get(b.stepName)!);
 
-    return { context: ctx, stepErrors };
+    return { context: ctx, stepErrors, runId };
   }
 
   /**
@@ -522,6 +597,7 @@ export class WorkflowExecutor {
    * afterExecute() has succeeded, and `step:error` for any failure inside the
    * try block (see {@link WorkflowExecutor.on} for the delivery contract).
    *
+   * @param runId - Identifier of the enclosing `run()` call, carried on every event payload.
    * @param workflowName - The running workflow's `name`, carried on every event payload.
    * @param step - The step to execute.
    * @param ctx - The ExecutionContext as of the moment every entry in this
@@ -538,6 +614,7 @@ export class WorkflowExecutor {
    *   fatal (non-`continueOnError`) failure.
    */
   async #runStep(
+    runId: string,
     workflowName: string,
     step: StepConfig,
     ctx: ExecutionContext,
@@ -558,11 +635,15 @@ export class WorkflowExecutor {
     // origin for StepResult.durationMs and step:complete's durationMs.
     const stepStartTime = Date.now();
     this.#emit('step:start', {
+      runId,
       workflowName,
       stepName: step.name,
       uses: step.uses,
       startedAt: new Date(stepStartTime).toISOString(),
     });
+
+    // Remembered across retries: a later, cleaner failure cannot undo an earlier possible write.
+    let sawUnknownOutcome = false;
 
     try {
       // Config interpolation and beforeExecute() are inside this try block
@@ -589,7 +670,12 @@ export class WorkflowExecutor {
           output = await node.execute(resolvedConfig, ctx);
           break;
         } catch (attemptErr) {
-          if (attemptIndex + 1 >= maxAttempts) {
+          sawUnknownOutcome ||= isOutcomeUnknown(attemptErr);
+          if (
+            attemptIndex + 1 >= maxAttempts ||
+            isNotRetryable(attemptErr) ||
+            (step.retry?.onUnknownOutcome === 'stop' && isOutcomeUnknown(attemptErr))
+          ) {
             // Retries exhausted (or none configured) — rethrow so the
             // outer catch below handles continueOnError / STEP_EXECUTION_FAILED.
             throw attemptErr;
@@ -627,6 +713,7 @@ export class WorkflowExecutor {
       // write is already applied). Every field comes from the StepResult that
       // was just stored, so listeners and downstream interpolation never disagree.
       this.#emit('step:complete', {
+        runId,
         workflowName,
         stepName: step.name,
         uses: step.uses,
@@ -644,7 +731,12 @@ export class WorkflowExecutor {
       // wrapper built below. It is emitted before the continueOnError branch
       // decides whether to rethrow, so a fatal step's event always arrives
       // before run() rejects.
+      // Only present when the node said the write may have taken effect — see isOutcomeUnknown().
+      const unknownOutcome =
+        sawUnknownOutcome || isOutcomeUnknown(error) ? ({ outcomeUnknown: true } as const) : {};
+
       this.#emit('step:error', {
+        runId,
         workflowName,
         stepName: step.name,
         uses: step.uses,
@@ -652,6 +744,7 @@ export class WorkflowExecutor {
         continued: step.continueOnError === true,
         durationMs: Date.now() - stepStartTime,
         failedAt: new Date().toISOString(),
+        ...unknownOutcome,
       });
 
       if (step.continueOnError === true) {
@@ -661,12 +754,15 @@ export class WorkflowExecutor {
         return {
           stepName: step.name,
           error,
+          ...unknownOutcome,
         };
       }
 
       throw new CogniPipeError(`Step "${step.name}" failed: ${describeThrown(err)}`, {
         code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-        context: { stepName: step.name, uses: step.uses },
+        // runId and outcomeUnknown let a caller of run() (the CLI, a scheduler's onError) correlate
+        // the failure and learn that the write may have taken effect, without a listener.
+        context: { runId, stepName: step.name, uses: step.uses, ...unknownOutcome },
         cause: isError(err) ? err : undefined,
       });
     }

@@ -3,26 +3,37 @@
  *
  * Unit tests for the pure RFC 4180 tokenizer: quoting, "" escapes, embedded
  * newlines, CRLF/LF, BOM stripping, trailing-newline handling, custom
- * delimiters, error cases, and a 1 MB linear-time performance guard.
+ * delimiters, error cases, and CPU-time performance guards.
  * Everything is in-memory — no network, no fixtures on disk.
  */
 
-import { performance } from 'node:perf_hooks';
+import { cpuUsage } from 'node:process';
 import { parseCsv } from '../src/csv';
 import { COGNIPIPE_ERROR_CODES, isCogniPipeError } from '@cognipipe/core';
 
 /**
- * Fastest of `attempts` runs, in milliseconds. Wall-clock guards use the best
- * run on purpose: a quadratic parser is slow on EVERY run (seconds), while a
- * busy machine — turbo running every package's tests in parallel — only slows
- * some of them. This keeps the budget meaningful without flaking.
+ * CPU milliseconds this process consumed while `run` executed.
+ *
+ * Deliberately not `performance.now()`: wall time includes every millisecond the
+ * OS descheduled this worker, and `turbo run test` runs a dozen packages at once.
+ * That inflated a ~0.5 s parse past a 1 s wall budget even on the fastest of
+ * three runs. CPU time does not accrue while the process is off-core, so it
+ * measures the parser's work rather than the machine's load. Jest gives each
+ * test file its own worker process and `run` is synchronous, so the delta covers
+ * this call and nothing else.
  */
-function fastestMs(attempts: number, run: () => unknown): number {
+function cpuMs(run: () => unknown): number {
+  const before = cpuUsage();
+  run();
+  const delta = cpuUsage(before);
+  return (delta.user + delta.system) / 1000;
+}
+
+/** Fastest of `attempts` runs, in CPU milliseconds. */
+function fastestCpuMs(attempts: number, run: () => unknown): number {
   let fastest = Number.POSITIVE_INFINITY;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
-    const start = performance.now();
-    run();
-    fastest = Math.min(fastest, performance.now() - start);
+    fastest = Math.min(fastest, cpuMs(run));
   }
   return fastest;
 }
@@ -247,19 +258,38 @@ describe('parseCsv', () => {
   });
 
   describe('performance', () => {
-    it('parses a 1 MB CSV in under 1 s (single-pass, linear)', () => {
-      const csv = 'id,name,value\n' + '12345,abcdefgh,98.6\n'.repeat(60_000);
-      expect(csv.length).toBeGreaterThan(1_000_000);
+    /** 60 000 records plus a header — just over 1 MB. */
+    const largeCsv = 'id,name,value\n' + '12345,abcdefgh,98.6\n'.repeat(60_000);
 
-      expect(parseCsv(csv)).toHaveLength(60_001);
-      expect(fastestMs(3, () => parseCsv(csv))).toBeLessThan(1000);
+    it('parses a 1 MB CSV within a 1 s CPU budget (single-pass)', () => {
+      expect(largeCsv.length).toBeGreaterThan(1_000_000);
+
+      expect(parseCsv(largeCsv)).toHaveLength(60_001);
+      expect(fastestCpuMs(3, () => parseCsv(largeCsv))).toBeLessThan(1000);
     });
 
-    it('parses a 1 MB single quoted field in under 1 s', () => {
+    it('parses a 1 MB single quoted field within a 1 s CPU budget', () => {
       const csv = `"${'x'.repeat(1_000_000)}"`;
 
       expect(parseCsv(csv)[0]?.[0]).toHaveLength(1_000_000);
-      expect(fastestMs(3, () => parseCsv(csv))).toBeLessThan(1000);
+      expect(fastestCpuMs(3, () => parseCsv(csv))).toBeLessThan(1000);
+    });
+
+    it('scales linearly with input size, not quadratically', () => {
+      // An 8x smaller slice of the same fixture, so every row has an identical
+      // shape and the two timings differ only in how many rows there are.
+      const lines = largeCsv.split('\n');
+      const smallCsv = lines.slice(0, Math.ceil(lines.length / 8)).join('\n');
+
+      const smallMs = fastestCpuMs(5, () => parseCsv(smallCsv));
+      const largeMs = fastestCpuMs(5, () => parseCsv(largeCsv));
+
+      // Linear work grows ~8x for 8x the input; a re-scan per field grows ~64x.
+      // 24 sits well clear of both, and any residual machine-load factor
+      // multiplies numerator and denominator alike, so it cancels here even
+      // though it cannot cancel in an absolute budget. The floor keeps a very
+      // fast small run from dividing by a sub-millisecond figure.
+      expect(largeMs / Math.max(smallMs, 1)).toBeLessThan(24);
     });
   });
 });

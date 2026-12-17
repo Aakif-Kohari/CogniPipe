@@ -13,6 +13,8 @@ import {
   NodeRegistry,
   WorkflowExecutor,
   isCogniPipeError,
+  isOutcomeUnknown,
+  excerpt,
 } from '@cognipipe/core';
 import type { NodeConstructor } from '@cognipipe/core';
 
@@ -106,8 +108,14 @@ export function createRunCommand(): Command {
         }
 
         if (result.stepErrors.length > 0) {
-          for (const { stepName, error } of result.stepErrors) {
-            console.error(`⚠️  Step "${stepName}" failed (continueOnError): ${error.message}`);
+          for (const { stepName, error, outcomeUnknown } of result.stepErrors) {
+            const name = excerpt(stepName);
+            console.error(`⚠️  Step "${name}" failed (continueOnError): ${error.message}`);
+            if (outcomeUnknown === true || isOutcomeUnknown(error)) {
+              console.error(
+                `⚠️  Step "${name}" may already have taken effect — check the target before re-running it.`,
+              );
+            }
           }
         }
 
@@ -116,6 +124,13 @@ export function createRunCommand(): Command {
       } catch (err) {
         if (isCogniPipeError(err)) {
           console.error(`❌ [${err.code}] ${err.message}`);
+          if (isOutcomeUnknown(err)) {
+            const names = err.context?.['outcomeUnknownSteps'];
+            const which = Array.isArray(names) ? ` (${names.join(', ')})` : '';
+            console.error(
+              `⚠️  A failed step${which} may already have taken effect — check the target before re-running the workflow.`,
+            );
+          }
           if (err.context) {
             console.error('   Details:', JSON.stringify(err.context, null, 2));
           }

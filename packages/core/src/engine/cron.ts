@@ -311,7 +311,8 @@ function packLocalTime(date: Date): number {
  * @param cron - A parsed expression from {@link parseCron}.
  * @param after - The instant to search strictly after.
  * @param timezone - `'utc'` (default) or `'local'`.
- * @returns The next matching Date, or `undefined` if none exists within 8 years.
+ * @returns The next matching Date, or `undefined` if none exists within 8 years — or if
+ *   `after` falls in a year below 100 (see the year guard in the implementation).
  *
  * @example
  * ```typescript
@@ -329,6 +330,12 @@ export function nextCronRun(
   // pseudo-UTC timestamp. All search arithmetic then happens on this packed
   // value, where days, hours and minutes are exact multiples — no DST
   // transition can shift the cursor mid-search.
+  // Date.UTC() remaps years 0-99 to 1900-1999, which would silently search the wrong
+  // century. 5-field cron has no year field, so only a pathological `after` can hit this.
+  if (after.getUTCFullYear() < 100) {
+    return undefined;
+  }
+
   const afterMs = after.getTime();
   const wallTime =
     timezone === 'utc'

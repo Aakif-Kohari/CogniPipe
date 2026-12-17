@@ -308,7 +308,8 @@ describe('nextCronRun — local timezone', () => {
   // from inside a Jest test file does not work: Jest gives each test file a COPY
   // of process.env, so the real process never sees the change. To exercise the
   // suite under a specific zone, pin it from the shell instead:
-  //   TZ=America/New_York pnpm --filter @cognipipe/core test -- cron
+  //   cd packages/core && TZ=America/New_York pnpm exec jest --coverage=false cron
+  // (`pnpm test` itself pins Australia/Lord_Howe via cross-env so the DST tests always run.)
   // Expected values are therefore built with the local-time Date constructor
   // rather than hard-coded UTC instants.
   const hostOffsetMinutes = new Date(2026, 0, 1).getTimezoneOffset();

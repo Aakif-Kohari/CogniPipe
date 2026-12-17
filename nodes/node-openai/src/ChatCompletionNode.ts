@@ -1,7 +1,26 @@
-import { BaseNode, CogniNode, defineConfig } from '@cognipipe/sdk';
+import {
+  BaseNode,
+  CogniNode,
+  RateLimitError,
+  RateLimitPolicySchema,
+  RetryManager,
+  assertCredentialEnvAllowed,
+  assertCredentialHostAllowed,
+  defineConfig,
+  readHeaderSafeCredential,
+} from '@cognipipe/sdk';
 import type { IExecutionContext, NodeConfig } from '@cognipipe/types';
 import type { AiProviderConfig, AiNodeOutput } from '@cognipipe/types';
-import { CogniPipeError, COGNIPIPE_ERROR_CODES } from '@cognipipe/core';
+import {
+  CogniPipeError,
+  COGNIPIPE_ERROR_CODES,
+  boundedErrorText,
+  describeReceived,
+  MAX_RECEIVED_STRING_CHARS,
+  OUTCOME_UNKNOWN_CONTEXT_KEY,
+  isPreSendFailure,
+  sanitizeCause,
+} from '@cognipipe/core';
 import { URL } from 'node:url';
 import { z } from 'zod';
 
@@ -24,6 +43,8 @@ const ChatCompletionConfigSchema = z.object({
   temperature: z.number().min(0).max(2).optional(),
   /** Chat-specific: the prompt sent to the model. */
   prompt: z.string().min(1, 'prompt must be a non-empty string'),
+  /** Opt-in: retry HTTP 429 responses with backoff. Omit to fail on the first 429. */
+  rateLimitPolicy: RateLimitPolicySchema.optional(),
 });
 
 /** Runtime-validated config parser. */
@@ -45,15 +66,11 @@ export interface ChatCompletionNodeConfig extends AiProviderConfig {
 const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
 const DEFAULT_TIMEOUT_MS = 30_000;
 
-/** Maximum characters of a provider error body echoed into an error message. */
-const MAX_ERROR_BODY_CHARS = 500;
-
-/** Keeps provider error bodies from flooding logs; bounds message size only. */
-function truncateErrorBody(body: string): string {
-  return body.length > MAX_ERROR_BODY_CHARS
-    ? `${body.slice(0, MAX_ERROR_BODY_CHARS)}… [truncated, ${body.length - MAX_ERROR_BODY_CHARS} more characters]`
-    : body;
-}
+/**
+ * Marks a failure after the request was sent: the provider may have processed (and billed) it, so
+ * re-running the step can repeat the call.
+ */
+const UNKNOWN_OUTCOME = { [OUTCOME_UNKNOWN_CONTEXT_KEY]: true } as const;
 
 /** Joins baseUrl + endpoint without double slashes and without mangling query strings. */
 function buildEndpointUrl(baseUrl: string, endpoint: string): string {
@@ -103,20 +120,21 @@ export class ChatCompletionNode extends BaseNode {
   async execute(config: NodeConfig, _ctx: IExecutionContext): Promise<AiNodeOutput> {
     const cfg = ChatCompletionConfigParser.parse(config);
 
-    const apiKey = process.env[cfg.apiKeyEnv];
-    if (!apiKey) {
-      throw new CogniPipeError(
-        `Environment variable "${cfg.apiKeyEnv}" is not set. ChatCompletionNode requires an OpenAI API key.`,
-        { code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID, context: { apiKeyEnv: cfg.apiKeyEnv } },
-      );
-    }
-
     const baseUrl = cfg.baseUrl ?? DEFAULT_BASE_URL;
 
-    if (new URL(baseUrl).protocol !== 'https:') {
+    const { protocol, username, password, host } = new URL(baseUrl);
+    if (username !== '' || password !== '') {
+      // The value is deliberately not echoed: it holds a credential.
       throw new CogniPipeError(
-        `ChatCompletionNode requires an https:// baseUrl to avoid sending the API key over cleartext. Got: "${baseUrl}". Insecure local gateways are not supported in v1.`,
-        { code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID, context: { baseUrl } },
+        'ChatCompletionNode baseUrl must not contain a username or password. Remove the "user:password@" part.',
+        { code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID },
+      );
+    }
+    if (protocol !== 'https:') {
+      // Only the protocol is echoed: the rest of the URL can carry a key in its query string.
+      throw new CogniPipeError(
+        `ChatCompletionNode requires an https:// baseUrl to avoid sending the API key over cleartext. Got protocol "${protocol}". Insecure local gateways are not supported in v1.`,
+        { code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID, context: { protocol } },
       );
     }
 
@@ -127,77 +145,159 @@ export class ChatCompletionNode extends BaseNode {
       );
     }
 
-    const startTime = Date.now();
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+    assertCredentialHostAllowed(baseUrl, { nodeLabel: 'ChatCompletionNode', field: 'baseUrl' });
 
-    let response: Response;
-    let rawData: unknown;
+    // Operator policy (COGNIPIPE_ALLOWED_ENV_VARS), checked before the variable is even read.
+    assertCredentialEnvAllowed(cfg.apiKeyEnv, {
+      nodeLabel: 'ChatCompletionNode',
+      field: 'apiKeyEnv',
+    });
 
-    try {
-      try {
-        response = await fetch(buildEndpointUrl(baseUrl, 'chat/completions'), {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${apiKey}`,
-          },
-          body: JSON.stringify({
-            model: cfg.model,
-            messages: [{ role: 'user', content: cfg.prompt }],
-            stream: false,
-            max_tokens: cfg.maxTokens,
-            temperature: cfg.temperature,
-          }),
-          signal: controller.signal,
-        });
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') {
-          throw new CogniPipeError(`OpenAI API request timed out after ${DEFAULT_TIMEOUT_MS}ms.`, {
-            code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-            context: { baseUrl, timeout: DEFAULT_TIMEOUT_MS },
-          });
-        }
-        throw new CogniPipeError(
-          `OpenAI API request failed: ${err instanceof Error ? err.message : String(err)}`,
-          {
-            code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-            cause: err instanceof Error ? err : undefined,
-          },
-        );
-      }
-
-      if (!response.ok) {
-        const errBody = await response.text();
-        throw new CogniPipeError(
-          `OpenAI API returned ${response.status}: ${truncateErrorBody(errBody)}`,
-          {
-            code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-            context: { status: response.status },
-          },
-        );
-      }
-
-      try {
-        rawData = await response.json();
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') {
-          throw new CogniPipeError(`OpenAI API request timed out after ${DEFAULT_TIMEOUT_MS}ms.`, {
-            code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-            context: { baseUrl, timeout: DEFAULT_TIMEOUT_MS },
-          });
-        }
-        throw new CogniPipeError(
-          `OpenAI API returned a response that could not be parsed as JSON: ${err instanceof Error ? err.message : String(err)}`,
-          {
-            code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-            cause: err instanceof Error ? err : undefined,
-          },
-        );
-      }
-    } finally {
-      clearTimeout(timeoutId);
+    const apiKey = readHeaderSafeCredential(
+      process.env[cfg.apiKeyEnv],
+      cfg.apiKeyEnv,
+      'ChatCompletionNode',
+    );
+    if (!apiKey) {
+      throw new CogniPipeError(
+        `Environment variable "${cfg.apiKeyEnv}" is not set. ChatCompletionNode requires an OpenAI API key.`,
+        { code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID, context: { apiKeyEnv: cfg.apiKeyEnv } },
+      );
     }
+
+    const secrets = [apiKey];
+    const startTime = Date.now();
+    // Requests made so far. aiMeta.retryCount is attempts - 1, so it stays 0 unless a 429 was retried.
+    let attempts = 0;
+
+    const sendRequest = async (): Promise<unknown> => {
+      attempts += 1;
+      // A fresh controller and deadline per attempt, so a retry is not born already expired.
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+
+      let response: Response;
+
+      try {
+        try {
+          response = await fetch(buildEndpointUrl(baseUrl, 'chat/completions'), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${apiKey}`,
+            },
+            body: JSON.stringify({
+              model: cfg.model,
+              messages: [{ role: 'user', content: cfg.prompt }],
+              stream: false,
+              max_tokens: cfg.maxTokens,
+              temperature: cfg.temperature,
+            }),
+            // An API endpoint has no reason to redirect. 'manual' lets this node reject the 3xx
+            // explicitly: with 'error', fetch throws a generic TypeError before the status is
+            // visible, which would be misreported as an unknown-outcome write.
+            redirect: 'manual',
+            signal: controller.signal,
+          });
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            throw new CogniPipeError(
+              `OpenAI API request timed out after ${DEFAULT_TIMEOUT_MS}ms.`,
+              {
+                code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+                context: { host, timeout: DEFAULT_TIMEOUT_MS, ...UNKNOWN_OUTCOME },
+              },
+            );
+          }
+          throw new CogniPipeError(
+            `OpenAI API request failed: ${boundedErrorText(err instanceof Error ? err.message : String(err), secrets)}`,
+            {
+              code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+              context: isPreSendFailure(err) ? {} : { ...UNKNOWN_OUTCOME },
+              cause: sanitizeCause(err, secrets),
+            },
+          );
+        }
+
+        if (response.status >= 300 && response.status < 400) {
+          try {
+            void response.body?.cancel().catch(() => undefined);
+          } catch {
+            // An already-consumed or mocked stream can throw here; there is nothing to recover.
+          }
+          throw new CogniPipeError(
+            `OpenAI API responded with a redirect (HTTP ${response.status}); redirects are not followed.`,
+            {
+              code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+              context: { status: response.status },
+            },
+          );
+        }
+
+        if (!response.ok) {
+          let errBody: string;
+          try {
+            errBody = await response.text();
+          } catch {
+            // The status is what matters: a 429 must stay retryable and a 401 is a definite
+            // rejection, even when the body then failed or stalled until the timeout.
+            errBody = '[response body could not be read]';
+          }
+
+          const message = `OpenAI API returned ${response.status}: ${boundedErrorText(errBody, secrets)}`;
+          // Only when the operator opted in with rateLimitPolicy; otherwise a 429 is an ordinary failure.
+          if (response.status === 429 && cfg.rateLimitPolicy !== undefined) {
+            throw new RateLimitError(message, response.headers.get('retry-after'));
+          }
+          throw new CogniPipeError(message, {
+            code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+            context: {
+              status: response.status,
+              ...(response.status >= 500 ? UNKNOWN_OUTCOME : {}),
+            },
+          });
+        }
+
+        try {
+          return await response.json();
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            throw new CogniPipeError(
+              `OpenAI API request timed out after ${DEFAULT_TIMEOUT_MS}ms.`,
+              {
+                code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+                context: { host, timeout: DEFAULT_TIMEOUT_MS, ...UNKNOWN_OUTCOME },
+              },
+            );
+          }
+          // V8's SyntaxError quotes a snippet of the body, which can hold a PARTIAL key that
+          // exact-match redaction cannot remove, so parser text is never echoed. Checked by name
+          // (not instanceof) so a SyntaxError from another realm is caught too.
+          const isSyntaxError = (Object(err) as { name?: unknown }).name === 'SyntaxError';
+          throw new CogniPipeError(
+            isSyntaxError
+              ? 'OpenAI API returned a response that could not be parsed as JSON.'
+              : `OpenAI API returned a response that could not be parsed as JSON: ${boundedErrorText(err instanceof Error ? err.message : String(err), secrets)}`,
+            {
+              code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+              context: { ...UNKNOWN_OUTCOME },
+              cause: isSyntaxError
+                ? Object.assign(new Error('Response body was not valid JSON.'), {
+                    name: 'SyntaxError',
+                  })
+                : sanitizeCause(err, secrets),
+            },
+          );
+        }
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    };
+
+    const rawData =
+      cfg.rateLimitPolicy === undefined
+        ? await sendRequest()
+        : await RetryManager.execute(sendRequest, cfg.rateLimitPolicy);
 
     const maybe = rawData as Partial<OpenAiChatCompletionResponse> | null;
     if (
@@ -219,7 +319,14 @@ export class ChatCompletionNode extends BaseNode {
         'OpenAI API returned an incomplete or malformed chat completion response.',
         {
           code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-          context: { body: rawData },
+          context: {
+            // A bare JSON string is provider-controlled text that could echo the key.
+            body:
+              typeof rawData === 'string'
+                ? boundedErrorText(rawData, secrets, MAX_RECEIVED_STRING_CHARS)
+                : describeReceived(rawData),
+            ...UNKNOWN_OUTCOME,
+          },
         },
       );
     }
@@ -240,10 +347,9 @@ export class ChatCompletionNode extends BaseNode {
         latencyMs,
         modelUsed: data.model,
         providerUrlUsed: baseUrl,
-        // Hardcoded in v1 per AiExecutionMetadata contract — no retry loop
-        // or fallback chain implemented yet (see README for the
-        // RetryManager follow-up noted in the issue).
-        retryCount: 0,
+        // Retries performed: 0 unless the opt-in rateLimitPolicy retried a 429.
+        // No fallback chain is implemented, so fallbackUsed stays false.
+        retryCount: attempts - 1,
         fallbackUsed: false,
         completionReason: 'success',
       },

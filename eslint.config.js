@@ -28,6 +28,8 @@ const nodeRuntimeGlobals = {
   setInterval: 'readonly',
   clearInterval: 'readonly',
   queueMicrotask: 'readonly',
+  URL: 'readonly',
+  URLSearchParams: 'readonly',
 };
 
 export default [
@@ -58,6 +60,11 @@ export default [
       '@typescript-eslint/explicit-module-boundary-types': 'off',
       'no-console': 'warn',
     },
+  },
+  {
+    // Root-level CommonJS helpers (e.g. jest.env-isolation.cjs) run in Node.
+    files: ['**/*.cjs'],
+    languageOptions: { globals: nodeGlobals },
   },
   {
     files: ['apps/**/*.ts'],

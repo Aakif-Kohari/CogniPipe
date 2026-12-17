@@ -317,8 +317,8 @@ function resolvePlaceholder(body: string, data: object): string {
   }
 
   if (typeof value === 'object') {
-    // Objects and arrays would become "[object Object]" / "a,b" via String();
-    // embed them as JSON instead.
+    // Objects and arrays would become "[object Object]" / "a,b" via String(),
+    // so embed them as JSON.
     let json: string | undefined;
     let cause: Error | undefined;
     try {

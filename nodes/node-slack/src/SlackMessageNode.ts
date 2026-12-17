@@ -7,9 +7,27 @@
  * Uses Node.js 22's built-in fetch — no `@slack/web-api` dependency.
  */
 
-import { BaseNode, CogniNode, defineConfig } from '@cognipipe/sdk';
+import {
+  BaseNode,
+  CogniNode,
+  RateLimitError,
+  RateLimitPolicySchema,
+  RetryManager,
+  assertCredentialEnvAllowed,
+  assertCredentialHostAllowed,
+  defineConfig,
+  readHeaderSafeCredential,
+} from '@cognipipe/sdk';
 import type { IExecutionContext, NodeConfig, NodeOutput } from '@cognipipe/types';
-import { CogniPipeError, COGNIPIPE_ERROR_CODES } from '@cognipipe/core';
+import {
+  CogniPipeError,
+  COGNIPIPE_ERROR_CODES,
+  MAX_ERROR_TEXT_CHARS,
+  OUTCOME_UNKNOWN_CONTEXT_KEY,
+  isPreSendFailure,
+  excerpt,
+  sanitizeCause,
+} from '@cognipipe/core';
 import { URL } from 'node:url';
 import { z } from 'zod';
 
@@ -63,6 +81,8 @@ const PostMessageSchema = z
     unfurlLinks: z.boolean().optional(),
     /** Slack Web API base URL. Must be https. Defaults to `https://slack.com/api`. */
     baseUrl: z.string().url().optional(),
+    /** Opt-in: retry HTTP 429 responses with backoff. Omit to fail on the first 429. */
+    rateLimitPolicy: RateLimitPolicySchema.optional(),
   })
   .refine(config => config.text !== undefined || config.blocks !== undefined, {
     message: 'Provide at least one of "text" or "blocks"',
@@ -89,6 +109,8 @@ const PostToThreadSchema = z
     unfurlLinks: z.boolean().optional(),
     /** Slack Web API base URL. Must be https. Defaults to `https://slack.com/api`. */
     baseUrl: z.string().url().optional(),
+    /** Opt-in: retry HTTP 429 responses with backoff. Omit to fail on the first 429. */
+    rateLimitPolicy: RateLimitPolicySchema.optional(),
     /**
      * The parent message's `ts`, e.g. `"1712345678.000100"`. Matched strictly (no
      * trimming) so a stray space from a template fails here instead of in Slack.
@@ -147,24 +169,20 @@ const SlackConfig = defineConfig(
 const DEFAULT_BASE_URL = 'https://slack.com/api';
 const DEFAULT_TIMEOUT_MS = 30_000;
 
-/** Maximum characters of a Slack response body echoed into an error message. */
-const MAX_ERROR_BODY_CHARS = 500;
-
-/** Keeps provider response bodies from flooding logs; bounds message size only. */
-function truncateErrorBody(body: string): string {
-  return body.length > MAX_ERROR_BODY_CHARS
-    ? `${body.slice(0, MAX_ERROR_BODY_CHARS)}… [truncated, ${body.length - MAX_ERROR_BODY_CHARS} more characters]`
-    : body;
-}
-
 /**
  * Prepares a response body for an error message or context: the bot token is
  * replaced first (so truncation can never leave a partial token behind), then
  * the result is truncated.
  */
 function safeBodySnippet(body: string, token: string): string {
-  return truncateErrorBody(body.split(token).join('[REDACTED]'));
+  return excerpt(body.split(token).join('[REDACTED]'), MAX_ERROR_TEXT_CHARS);
 }
+
+/**
+ * Marks a failure that happened after the request was sent, when Slack may still have posted the
+ * message. Every Slack action is a non-idempotent POST, so a blind retry could post it twice.
+ */
+const UNKNOWN_OUTCOME = { [OUTCOME_UNKNOWN_CONTEXT_KEY]: true } as const;
 
 /** Joins baseUrl + endpoint without double slashes and without mangling query strings. */
 function buildEndpointUrl(baseUrl: string, endpoint: string): string {
@@ -206,21 +224,42 @@ function getSlackErrorHint(error: string, tokenEnv: string, needed?: string): st
 }
 
 /** Maps a failure of `fetch()` or of reading the response body to a CogniPipeError. */
-function toRequestError(err: unknown, signal: AbortSignal): CogniPipeError {
-  const cause = err instanceof Error ? err : undefined;
+function toRequestError(err: unknown, signal: AbortSignal, token: string): CogniPipeError {
+  // A sanitised copy: the original error can carry the token, and loggers print the whole chain.
+  const cause = sanitizeCause(err, [token]);
 
   if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
     return new CogniPipeError(`Slack API request timed out after ${DEFAULT_TIMEOUT_MS}ms.`, {
       code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-      context: { timeoutMs: DEFAULT_TIMEOUT_MS },
+      context: { timeoutMs: DEFAULT_TIMEOUT_MS, ...UNKNOWN_OUTCOME },
       cause,
     });
   }
 
   return new CogniPipeError(
-    `Slack API request failed: ${err instanceof Error ? err.message : String(err)}`,
-    { code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED, cause },
+    `Slack API request failed: ${safeBodySnippet(err instanceof Error ? err.message : String(err), token)}`,
+    {
+      code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+      context: isPreSendFailure(err) ? {} : { ...UNKNOWN_OUTCOME },
+      cause,
+    },
   );
+}
+
+/** The user-facing text of an HTTP 429, and the (token-safe) Retry-After value it names. */
+function describeRateLimit(
+  response: Response,
+  token: string,
+): { message: string; retryAfter: string | null } {
+  const rawRetryAfter = response.headers.get('Retry-After');
+  const retryAfter = rawRetryAfter !== null ? safeBodySnippet(rawRetryAfter, token) : null;
+  return {
+    retryAfter,
+    message:
+      retryAfter !== null
+        ? `Slack API rate limit exceeded (HTTP 429). Slack asks you to retry after ${retryAfter} seconds. Set "retry:" on this step (or "rateLimitPolicy" in the node config) to retry automatically.`
+        : 'Slack API rate limit exceeded (HTTP 429). Retry later, or set "retry:" on this step (or "rateLimitPolicy" in the node config) to retry automatically.',
+  };
 }
 
 /** The fields every action sends to `chat.postMessage`, whatever else it adds. */
@@ -241,22 +280,21 @@ interface SlackPostResult {
 /**
  * Calls `chat.postMessage` and validates Slack's response. Every action goes
  * through here so error handling (ok: false hints, 429, timeout, 500-character
- * body cap, token redaction) can never drift between them.
+ * body cap, token redaction, outcomeUnknown) can never drift between them.
  */
 async function sendChatPostMessage(
   cfg: SharedSlackConfig,
   extra: ExtraRequestFields,
 ): Promise<SlackPostResult> {
-  const token = process.env[cfg.tokenEnv];
-  if (!token) {
+  const baseUrl = cfg.baseUrl ?? DEFAULT_BASE_URL;
+  const { protocol, username, password } = new URL(baseUrl);
+  if (username !== '' || password !== '') {
+    // The value is deliberately not echoed: it holds a credential.
     throw new CogniPipeError(
-      `Environment variable "${cfg.tokenEnv}" is not set. SlackMessageNode requires a Slack bot token.`,
-      { code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID, context: { tokenEnv: cfg.tokenEnv } },
+      'SlackMessageNode baseUrl must not contain a username or password. Remove the "user:password@" part.',
+      { code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID },
     );
   }
-
-  const baseUrl = cfg.baseUrl ?? DEFAULT_BASE_URL;
-  const { protocol } = new URL(baseUrl);
   if (protocol !== 'https:') {
     throw new CogniPipeError(
       `SlackMessageNode requires an https:// baseUrl to avoid sending the bot token over cleartext. Got protocol "${protocol}".`,
@@ -264,51 +302,106 @@ async function sendChatPostMessage(
     );
   }
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+  assertCredentialHostAllowed(baseUrl, { nodeLabel: 'SlackMessageNode', field: 'baseUrl' });
 
-  let response: Response;
-  let responseText: string;
+  // Operator policy (COGNIPIPE_ALLOWED_ENV_VARS), checked before the variable is even read.
+  assertCredentialEnvAllowed(cfg.tokenEnv, { nodeLabel: 'SlackMessageNode', field: 'tokenEnv' });
 
-  try {
-    try {
-      response = await fetch(buildEndpointUrl(baseUrl, 'chat.postMessage'), {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json; charset=utf-8',
-        },
-        // JSON.stringify drops keys whose value is undefined.
-        body: JSON.stringify({
-          channel: cfg.channel,
-          text: cfg.text,
-          blocks: cfg.blocks,
-          unfurl_links: cfg.unfurlLinks,
-          ...extra,
-        }),
-        signal: controller.signal,
-      });
-      // Read the body while the timeout is still armed so a stalled body can't hang the step.
-      responseText = await response.text();
-    } catch (err) {
-      throw toRequestError(err, controller.signal);
-    }
-  } finally {
-    clearTimeout(timeoutId);
+  const token = readHeaderSafeCredential(
+    process.env[cfg.tokenEnv],
+    cfg.tokenEnv,
+    'SlackMessageNode',
+  );
+  if (!token) {
+    throw new CogniPipeError(
+      `Environment variable "${cfg.tokenEnv}" is not set. SlackMessageNode requires a Slack bot token.`,
+      { code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID, context: { tokenEnv: cfg.tokenEnv } },
+    );
   }
 
+  /** One HTTP exchange. A retry (opt-in rateLimitPolicy) gets a fresh controller and deadline. */
+  const exchange = async (): Promise<{ response: Response; responseText: string }> => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+
+    let response: Response;
+    let responseText: string;
+
+    try {
+      try {
+        response = await fetch(buildEndpointUrl(baseUrl, 'chat.postMessage'), {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json; charset=utf-8',
+          },
+          // JSON.stringify drops keys whose value is undefined.
+          body: JSON.stringify({
+            channel: cfg.channel,
+            text: cfg.text,
+            blocks: cfg.blocks,
+            unfurl_links: cfg.unfurlLinks,
+            ...extra,
+          }),
+          // The Slack API has no reason to redirect. 'manual' lets this node reject the 3xx
+          // explicitly: with 'error', fetch throws a generic TypeError before the status is
+          // visible, which would be misreported as an unknown-outcome write.
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+      } catch (err) {
+        throw toRequestError(err, controller.signal, token);
+      }
+      if (response.status >= 300 && response.status < 400) {
+        try {
+          void response.body?.cancel().catch(() => undefined);
+        } catch {
+          // An already-consumed or mocked stream can throw here; there is nothing to recover.
+        }
+        throw new CogniPipeError(
+          `Slack API responded with a redirect (HTTP ${response.status}); redirects are not followed.`,
+          {
+            code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+            context: { status: response.status },
+          },
+        );
+      }
+      try {
+        // Read the body while the timeout is still armed so a stalled body can't hang the step.
+        responseText = await response.text();
+      } catch (err) {
+        // On an error status the status already says what happened (a 429 must stay retryable, a
+        // 401 is a definite rejection), even if the body then stalled until the timeout.
+        if (response.ok) {
+          throw toRequestError(err, controller.signal, token);
+        }
+        responseText = '[response body could not be read]';
+      }
+    } finally {
+      clearTimeout(timeoutId);
+    }
+
+    if (response.status === 429 && cfg.rateLimitPolicy !== undefined) {
+      throw new RateLimitError(
+        describeRateLimit(response, token).message,
+        response.headers.get('Retry-After'),
+      );
+    }
+
+    return { response, responseText };
+  };
+
+  const { response, responseText } =
+    cfg.rateLimitPolicy === undefined
+      ? await exchange()
+      : await RetryManager.execute(exchange, cfg.rateLimitPolicy);
+
   if (response.status === 429) {
-    const rawRetryAfter = response.headers.get('Retry-After');
-    const retryAfter = rawRetryAfter !== null ? safeBodySnippet(rawRetryAfter, token) : null;
-    throw new CogniPipeError(
-      retryAfter !== null
-        ? `Slack API rate limit exceeded (HTTP 429). Slack asks you to retry after ${retryAfter} seconds. Set "retry:" on this step to retry automatically.`
-        : 'Slack API rate limit exceeded (HTTP 429). Retry later, or set "retry:" on this step to retry automatically.',
-      {
-        code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-        context: { status: 429, retryAfter },
-      },
-    );
+    const { message, retryAfter } = describeRateLimit(response, token);
+    throw new CogniPipeError(message, {
+      code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+      context: { status: 429, retryAfter },
+    });
   }
 
   if (!response.ok) {
@@ -316,7 +409,8 @@ async function sendChatPostMessage(
       `Slack API returned ${response.status}: ${safeBodySnippet(responseText, token)}`,
       {
         code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-        context: { status: response.status },
+        // A 5xx may have been produced after Slack already stored the message.
+        context: { status: response.status, ...(response.status >= 500 ? UNKNOWN_OUTCOME : {}) },
       },
     );
   }
@@ -324,13 +418,16 @@ async function sendChatPostMessage(
   let data: unknown;
   try {
     data = JSON.parse(responseText);
-  } catch (err) {
+  } catch {
     throw new CogniPipeError(
       `Slack API returned a response that could not be parsed as JSON: ${safeBodySnippet(responseText, token)}`,
       {
         code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-        context: { status: response.status },
-        cause: err instanceof Error ? err : undefined,
+        context: { status: response.status, ...UNKNOWN_OUTCOME },
+        // Parser text quotes the body and can hold part of the token, so it is never attached.
+        cause: Object.assign(new Error('Response body was not valid JSON.'), {
+          name: 'SyntaxError',
+        }),
       },
     );
   }
@@ -340,12 +437,21 @@ async function sendChatPostMessage(
       'Slack API returned an unexpected response (expected a JSON object).',
       {
         code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-        context: { body: safeBodySnippet(responseText, token) },
+        context: { ...UNKNOWN_OUTCOME },
       },
     );
   }
 
   const result = data as Record<string, unknown>;
+
+  // A body without a boolean `ok` establishes neither success nor rejection, and the request was
+  // sent: the message may have been posted.
+  if (typeof result.ok !== 'boolean') {
+    throw new CogniPipeError('Slack API returned a response without a boolean "ok" field.', {
+      code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+      context: { ...UNKNOWN_OUTCOME },
+    });
+  }
 
   // Slack reports most failures as HTTP 200 with { ok: false, error: "..." },
   // so checking response.ok alone is not enough.
@@ -373,7 +479,8 @@ async function sendChatPostMessage(
       'Slack API returned an incomplete response: expected string "channel" and "ts" fields.',
       {
         code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-        context: { body: safeBodySnippet(responseText, token) },
+        // Slack said ok: true, so the message was posted; only its id could not be read.
+        context: { ...UNKNOWN_OUTCOME },
       },
     );
   }

@@ -32,6 +32,9 @@ describe('ChatCompletionNode', () => {
   beforeEach(() => {
     node = new ChatCompletionNode();
     process.env = { ...ORIGINAL_ENV, OPENAI_API_KEY: 'test-key-123' };
+    // A developer's own allow-lists must not change what these tests see.
+    delete process.env['COGNIPIPE_ALLOWED_ENV_VARS'];
+    delete process.env['COGNIPIPE_ALLOWED_HOSTS'];
     jest.resetAllMocks();
   });
 

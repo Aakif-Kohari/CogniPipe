@@ -113,6 +113,9 @@ describe('SendMessageNode', () => {
   beforeEach(() => {
     node = new SendMessageNode();
     process.env = { ...ORIGINAL_ENV, DISCORD_WEBHOOK_URL: WEBHOOK_URL };
+    // A developer's own allow-lists must not change what these tests see.
+    delete process.env['COGNIPIPE_ALLOWED_ENV_VARS'];
+    delete process.env['COGNIPIPE_ALLOWED_HOSTS'];
     jest.resetAllMocks();
     global.fetch = jest.fn();
   });
@@ -1377,7 +1380,8 @@ describe('SendMessageNode', () => {
       const error = caught as CogniPipeError;
       expect(error.code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
       expect(error.message).toContain('timed out after 30000ms');
-      expect(error.context).toEqual({ timeoutMs: 30_000 });
+      // The request was sent, so the message may already have been posted.
+      expect(error.context).toEqual({ timeoutMs: 30_000, outcomeUnknown: true });
       expect(jest.getTimerCount()).toBe(0);
       expectNoWebhookLeak(error);
     });
@@ -1427,7 +1431,8 @@ describe('SendMessageNode', () => {
       const error = caught as CogniPipeError;
       expect(error.code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
       expect(error.message).toContain('timed out after 30000ms');
-      expect(error.context).toEqual({ timeoutMs: 30_000 });
+      // The request was sent, so the message may already have been posted.
+      expect(error.context).toEqual({ timeoutMs: 30_000, outcomeUnknown: true });
       expectNoWebhookLeak(error);
     });
 
@@ -1652,11 +1657,40 @@ describe('SendMessageNode', () => {
       expect(error.code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
       expect(error.message).toBe('Discord returned a response that could not be parsed as JSON.');
       expect((error.cause as Error).message).toBe('Discord response body is not valid JSON.');
-      expect(error.context).toEqual({ status: 200 });
+      expect(error.context).toEqual({ status: 200, outcomeUnknown: true });
       expect(errorSurface(error)).not.toContain(fragment);
       expect(errorSurface(error)).not.toContain(TOKEN);
       expectNoWebhookLeak(error);
     });
+
+    it.each([
+      {
+        name: 'no message field',
+        body: { code: 50035, errors: { content: ['Invalid'] } },
+        echoed: '50035',
+      },
+      { name: 'a non-string message', body: { message: 42 }, echoed: '"message":42' },
+    ])(
+      'falls back to the raw body on HTTP 400 when the JSON has $name',
+      async ({ body, echoed }) => {
+        mockFetchOnce(body, { status: 400 });
+
+        let caught: unknown;
+        try {
+          await node.execute({ content: 'hi' } as NodeConfig, mockCtx);
+        } catch (err) {
+          caught = err;
+        }
+
+        expect.assertions(5);
+        expect(isCogniPipeError(caught)).toBe(true);
+        const error = caught as CogniPipeError;
+        expect(error.code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+        // Discord's own `message` is unavailable, so the raw JSON text is echoed instead.
+        expect(error.message).toContain(echoed);
+        expectNoWebhookLeak(error);
+      },
+    );
   });
 
   describe('structural redaction of echoed webhook paths', () => {

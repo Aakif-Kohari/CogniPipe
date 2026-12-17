@@ -1050,7 +1050,7 @@ describe('TransformNode', () => {
         expect(isCogniPipeError(err)).toBe(true);
         if (isCogniPipeError(err)) {
           expect(err.code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
-          expect(err.context).toEqual({ path: 'input', received: 'object' });
+          expect(err.context).toEqual({ path: 'input', received: '[Object]' });
           expect(JSON.stringify(err.context)).not.toContain('yy');
         }
       }

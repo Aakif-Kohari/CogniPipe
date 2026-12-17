@@ -161,6 +161,7 @@ describe('WorkflowExecutor events', () => {
 
       const start = at(payloadsOf(events, 'step:start'), 0);
       expect(start).toEqual({
+        runId: expect.any(String),
         workflowName: 'test-workflow',
         stepName: 'step-a',
         uses: '@cognipipe/node-echo',
@@ -170,6 +171,7 @@ describe('WorkflowExecutor events', () => {
       const complete = at(payloadsOf(events, 'step:complete'), 0);
       const stored = getStepResult(result, 'step-a');
       expect(complete).toEqual({
+        runId: expect.any(String),
         workflowName: 'test-workflow',
         stepName: 'step-a',
         uses: '@cognipipe/node-echo',
@@ -647,6 +649,7 @@ describe('WorkflowExecutor events', () => {
 
       const errorEvent = at(payloadsOf(events, 'step:error'), 0);
       expect(errorEvent).toEqual({
+        runId: expect.any(String),
         workflowName: 'test-workflow',
         stepName: 'step-a',
         uses: '@cognipipe/node-fatal',

@@ -21,6 +21,46 @@ export interface RateLimitAwareError extends Error {
   retryAfterHeader?: string;
 }
 
+/**
+ * Error a node throws from inside a {@link RetryManager.execute} callback when the provider
+ * answers HTTP 429. It carries the two fields RetryManager reads: `status` and the raw
+ * `Retry-After` header value.
+ *
+ * @example
+ * ```typescript
+ * if (response.status === 429) {
+ *   throw new RateLimitError('Rate limited.', response.headers.get('retry-after'));
+ * }
+ * ```
+ */
+export class RateLimitError extends Error implements RateLimitAwareError {
+  /** Always 429 — the marker RetryManager keys on. */
+  readonly status = 429;
+  /**
+   * The raw `Retry-After` header value, when the provider sent one. `declare` keeps the property
+   * truly absent (not an own `undefined`) when there is no header, however the class fields are
+   * compiled.
+   */
+  declare readonly retryAfterHeader?: string;
+
+  /**
+   * @param message - Human-readable, already redacted and bounded message.
+   * @param retryAfterHeader - The raw `Retry-After` header value, or `null`/`undefined` if absent.
+   */
+  constructor(message: string, retryAfterHeader?: string | null) {
+    super(message);
+    this.name = 'RateLimitError';
+    if (typeof retryAfterHeader === 'string' && retryAfterHeader.length > 0) {
+      // Non-enumerable: RetryManager can read it, but loggers that print a `.cause` chain skip the
+      // raw, provider-controlled header.
+      Object.defineProperty(this, 'retryAfterHeader', { value: retryAfterHeader });
+    }
+  }
+}
+
+/** Longest provider-requested wait that is honoured. Beyond this the step fails instead of sleeping. */
+export const MAX_RETRY_AFTER_MS = 5 * 60_000;
+
 // delay-seconds per RFC 9110 §10.2.3: one or more digits, no sign, no fraction.
 const DELAY_SECONDS_PATTERN = /^\d+$/;
 
@@ -47,7 +87,10 @@ export function parseRetryAfter(headerValue: string): number | null {
   if (!headerValue) return null;
 
   if (DELAY_SECONDS_PATTERN.test(headerValue)) {
-    return Number(headerValue) * 1000;
+    const delayMs = Number(headerValue) * 1000;
+    // A very long digit string overflows to Infinity, which would make the retry sleep forever.
+    // Oversized is not malformed: clamp it so the ceiling in execute() refuses it.
+    return Number.isSafeInteger(delayMs) ? delayMs : Number.MAX_SAFE_INTEGER;
   }
 
   if (IMF_FIXDATE_PATTERN.test(headerValue)) {
@@ -136,6 +179,21 @@ export const RetryManager = {
 
         if (shouldRespectRetryAfter && error.retryAfterHeader) {
           delayMs = parseRetryAfter(error.retryAfterHeader);
+          if (delayMs !== null && delayMs > MAX_RETRY_AFTER_MS) {
+            throw new CogniPipeError(
+              `RetryManager: the provider asked for a ${Math.ceil(delayMs / 1000)}s wait, longer than the ${MAX_RETRY_AFTER_MS / 1000}s maximum. Not retrying.`,
+              {
+                code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+                context: {
+                  retryAfterMs: delayMs,
+                  maxRetryAfterMs: MAX_RETRY_AFTER_MS,
+                  // Tells the engine's step-level retry not to call the provider again either.
+                  retryable: false,
+                },
+                cause: err instanceof Error ? err : undefined,
+              },
+            );
+          }
         }
 
         // Malformed/absent header, or respectRetryAfter disabled — exponential fallback.

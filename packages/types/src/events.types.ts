@@ -10,6 +10,11 @@
  * success, `step:error` on failure (including `continueOnError` failures).
  * Listeners are strictly observational and a listener can never fail or alter
  * a run.
+ *
+ * Every payload carries a `runId`. It is generated once per `run()` call, is
+ * identical across every event of that run, and is also returned as
+ * `ExecutionResult.runId` — so two overlapping runs sharing one executor can be
+ * told apart.
  */
 
 /**
@@ -19,6 +24,8 @@
  * elsewhere, or a fatally-failed dependency) emits no events at all.
  */
 export interface StepStartEvent {
+  /** Identifier of the `run()` call this event belongs to (a UUID, unique per run). */
+  runId: string;
   /** The running workflow's `name` (from its WorkflowConfig). */
   workflowName: string;
   /** The step's `name` — unique within the workflow. */
@@ -35,6 +42,8 @@ export interface StepStartEvent {
  * throws emits `step:error` instead, never `step:complete`.
  */
 export interface StepCompleteEvent {
+  /** Identifier of the `run()` call this event belongs to (a UUID, unique per run). */
+  runId: string;
   /** The running workflow's `name` (from its WorkflowConfig). */
   workflowName: string;
   /** The step's `name` — unique within the workflow. */
@@ -61,6 +70,8 @@ export interface StepCompleteEvent {
  * for `continueOnError` failures the workflow carries on.
  */
 export interface StepErrorEvent {
+  /** Identifier of the `run()` call this event belongs to (a UUID, unique per run). */
+  runId: string;
   /** The running workflow's `name` (from its WorkflowConfig). */
   workflowName: string;
   /** The step's `name` — unique within the workflow. */
@@ -78,6 +89,13 @@ export interface StepErrorEvent {
   durationMs: number;
   /** ISO 8601 timestamp of when the step failed. */
   failedAt: string;
+  /**
+   * Present (and `true`) only when the failed step's node reported
+   * `context.outcomeUnknown === true`: the write MAY have taken effect on the other
+   * side (a timeout or dropped connection after the request was sent), so re-running
+   * the step can duplicate it. Absent for a clean failure.
+   */
+  outcomeUnknown?: true;
 }
 
 /** Maps each execution event name to its payload type. */
