@@ -1333,7 +1333,7 @@ describe('GitHubNode', () => {
       }
     });
 
-    it('redacts the token from an invalid-JSON diagnostic, in the message and the cause', async () => {
+    it('never echoes parser text from an invalid-JSON response, in the message or the cause', async () => {
       expect.assertions(4);
       mockFetch({}, { status: 200 });
       const spy = jest.spyOn(JSON, 'parse').mockImplementation(() => {
@@ -1344,8 +1344,8 @@ describe('GitHubNode', () => {
         await node.execute(listConfig, mockCtx);
       } catch (err) {
         expect(isCogniPipeError(err)).toBe(true);
-        expect((err as CogniPipeError).message).toContain('[redacted]');
-        expect(((err as CogniPipeError).cause as Error).message).toContain('[redacted]');
+        expect((err as CogniPipeError).message).toContain('could not be parsed as JSON.');
+        expect((err as CogniPipeError).cause).toMatchObject({ name: 'SyntaxError' });
         expect(serializeError(err as CogniPipeError)).not.toContain(TEST_TOKEN);
       } finally {
         spy.mockRestore();

@@ -2,8 +2,8 @@ import { describe, expect, it } from '@jest/globals';
 import { RateLimitError, parseRetryAfter } from '../RetryManager.js';
 
 describe('Retry-After hardening', () => {
-  it('ignores a delay too large to represent', () => {
-    expect(parseRetryAfter('9'.repeat(400))).toBeNull();
+  it('clamps a delay too large to represent', () => {
+    expect(parseRetryAfter('9'.repeat(400))).toBe(Number.MAX_SAFE_INTEGER);
   });
 
   it('keeps the raw header readable but not enumerable', () => {

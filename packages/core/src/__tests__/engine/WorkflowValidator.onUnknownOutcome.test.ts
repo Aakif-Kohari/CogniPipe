@@ -1,5 +1,5 @@
-import { WorkflowValidator } from '../../engine/WorkflowValidator';
-import { COGNIPIPE_ERROR_CODES } from '../../errors/errorCodes';
+import { WorkflowValidator } from '../../engine/WorkflowValidator.js';
+import { COGNIPIPE_ERROR_CODES } from '../../errors/errorCodes.js';
 
 const validator = new WorkflowValidator();
 

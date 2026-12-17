@@ -22,6 +22,7 @@ import {
   CogniPipeError,
   COGNIPIPE_ERROR_CODES,
   OUTCOME_UNKNOWN_CONTEXT_KEY,
+  isPreSendFailure,
   isCogniPipeError,
 } from '@cognipipe/core';
 import { z } from 'zod';
@@ -55,6 +56,9 @@ const MAX_REDIRECTS = 5;
 
 /** Options shared by every host allow-list check this node makes. */
 const HOST_POLICY_OPTIONS = { nodeLabel: 'HttpNode', field: 'url' } as const;
+
+/** Transport headers Node's fetch rejects before sending anything. */
+const UNSUPPORTED_HEADERS = new Set(['expect', 'transfer-encoding', 'keep-alive', 'upgrade']);
 
 /** Status codes this node resolves itself instead of letting fetch follow them. */
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -227,6 +231,20 @@ export class HttpNode extends BaseNode {
       );
     }
 
+    // fetch refuses these while building the request. Rejecting them here keeps a request that was
+    // never sent from being reported as an unknown-outcome write.
+    for (const [name, value] of Object.entries(headers)) {
+      const header = name.toLowerCase();
+      const badConnection =
+        header === 'connection' && !['close', 'keep-alive'].includes(value.trim().toLowerCase());
+      if (UNSUPPORTED_HEADERS.has(header) || badConnection) {
+        throw new CogniPipeError(
+          `HttpNode does not support the "${header}" header value that was configured. Remove it.`,
+          { code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID },
+        );
+      }
+    }
+
     const shownUrl = displayUrl(url, initial);
 
     const controller = new AbortController();
@@ -239,6 +257,10 @@ export class HttpNode extends BaseNode {
     // True once the server has answered with a 4xx: a definite rejection, so a body that then fails
     // to decode (e.g. a 429 labelled JSON that is not) must not be reported as an unknown outcome.
     let rejectedByServer = false;
+
+    // Sticky: an earlier hop's write was answered in a way that means the server processed it
+    // (303, or a 301/302 followed as GET). Nothing that happens later can undo that.
+    let writeProcessed = false;
 
     try {
       const initialOrigin = initial.origin;
@@ -274,6 +296,8 @@ export class HttpNode extends BaseNode {
         }
 
         discardBody(received);
+        // 303 means "done, fetch the result elsewhere".
+        writeProcessed ||= received.status === 303 && writeDispatched;
 
         if (hop === MAX_REDIRECTS) {
           throw new CogniPipeError(
@@ -363,6 +387,7 @@ export class HttpNode extends BaseNode {
           (received.status === 303 && requestMethod !== 'GET') ||
           ((received.status === 301 || received.status === 302) && requestMethod === 'POST')
         ) {
+          writeProcessed = true;
           requestHeaders = withoutBodyHeaders(requestHeaders);
           requestMethod = 'GET';
           requestBody = undefined;
@@ -398,7 +423,9 @@ export class HttpNode extends BaseNode {
       // Only for a write whose request went out: the server may have acted even though no usable
       // response came back. (A redirect-policy refusal below is not flagged: the server did answer.)
       const unknownOutcome =
-        writeDispatched && !rejectedByServer ? { [OUTCOME_UNKNOWN_CONTEXT_KEY]: true } : {};
+        writeProcessed || (writeDispatched && !rejectedByServer && !isPreSendFailure(err))
+          ? { [OUTCOME_UNKNOWN_CONTEXT_KEY]: true }
+          : {};
 
       // AbortController fires a DOMException with name 'AbortError' on timeout
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -410,7 +437,27 @@ export class HttpNode extends BaseNode {
 
       // Redirect-policy errors already carry a bounded, secret-free message.
       if (isCogniPipeError(err)) {
-        throw err;
+        if (!writeProcessed) {
+          throw err;
+        }
+        throw new CogniPipeError(err.message, {
+          code: err.code,
+          context: { ...err.context, ...unknownOutcome },
+        });
+      }
+
+      // Parser text quotes the body, which can hold part of a credential.
+      if ((Object(err) as { name?: unknown }).name === 'SyntaxError') {
+        throw new CogniPipeError(
+          `HTTP request to "${shownUrl}" returned a body that could not be parsed as JSON.`,
+          {
+            code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+            context: { url: shownUrl, method, ...unknownOutcome },
+            cause: Object.assign(new Error('Response body was not valid JSON.'), {
+              name: 'SyntaxError',
+            }),
+          },
+        );
       }
 
       throw new CogniPipeError(

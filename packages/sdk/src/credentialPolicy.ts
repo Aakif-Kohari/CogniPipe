@@ -201,7 +201,8 @@ export function readHeaderSafeCredential(
   envVar: string,
   nodeLabel: string,
 ): string | undefined {
-  const value = raw?.trim();
+  // An inherited name such as "toString" makes process.env return a function, not a string.
+  const value = typeof raw === 'string' ? raw.trim() : undefined;
   if (!value) {
     return undefined;
   }

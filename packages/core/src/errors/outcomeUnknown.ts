@@ -49,3 +49,34 @@ export function isOutcomeUnknown(err: unknown): boolean {
     return false;
   }
 }
+
+/** Transport error codes raised while resolving or connecting, before any request byte is written. */
+const PRE_SEND_CODES = new Set([
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ECONNREFUSED',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'CERT_HAS_EXPIRED',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+]);
+
+/**
+ * Returns true only when a `fetch` rejection proves the request was never sent, so it must not be
+ * reported as an unknown outcome. Anything unrecognised returns false. Never throws.
+ *
+ * @param err - The value `fetch` rejected with.
+ */
+export function isPreSendFailure(err: unknown): boolean {
+  try {
+    const cause = (err as { cause?: { code?: unknown; message?: unknown } }).cause;
+    return (
+      cause?.message === 'bad port' ||
+      (typeof cause?.code === 'string' && PRE_SEND_CODES.has(cause.code))
+    );
+  } catch {
+    return false;
+  }
+}

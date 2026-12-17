@@ -236,7 +236,7 @@ describe('HttpNode outcome-unknown flag', () => {
     expect(isOutcomeUnknown(err)).toBe(true);
   });
 
-  it('does not flag a POST turned into a GET by a 303 when the GET fails', async () => {
+  it('flags a POST answered with a 303 even when the follow-up GET fails', async () => {
     mockFetch
       .mockResolvedValueOnce(redirectResponse(303, '/result'))
       .mockRejectedValueOnce(new TypeError('fetch failed'));
@@ -245,7 +245,7 @@ describe('HttpNode outcome-unknown flag', () => {
       new HttpNode().execute({ url: 'https://api.example.com/items', method: 'POST' }, mockContext),
     );
 
-    expect(isOutcomeUnknown(err)).toBe(false);
+    expect(isOutcomeUnknown(err)).toBe(true);
   });
 });
 

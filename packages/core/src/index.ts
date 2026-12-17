@@ -47,7 +47,11 @@ export {
   describeReceived,
   sanitizeCause,
 } from './errors/redaction.js';
-export { OUTCOME_UNKNOWN_CONTEXT_KEY, isOutcomeUnknown } from './errors/outcomeUnknown.js';
+export {
+  OUTCOME_UNKNOWN_CONTEXT_KEY,
+  isOutcomeUnknown,
+  isPreSendFailure,
+} from './errors/outcomeUnknown.js';
 export { WorkflowValidator } from './engine/WorkflowValidator.js';
 export { WorkflowConfigSchema, StepConfigSchema, RetryConfigSchema } from './engine/schemas.js';
 export { ExecutionContext } from './engine/ExecutionContext.js';

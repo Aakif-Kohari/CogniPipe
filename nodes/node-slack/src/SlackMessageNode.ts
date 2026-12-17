@@ -24,6 +24,7 @@ import {
   COGNIPIPE_ERROR_CODES,
   MAX_ERROR_TEXT_CHARS,
   OUTCOME_UNKNOWN_CONTEXT_KEY,
+  isPreSendFailure,
   excerpt,
   sanitizeCause,
 } from '@cognipipe/core';
@@ -239,7 +240,7 @@ function toRequestError(err: unknown, signal: AbortSignal, token: string): Cogni
     `Slack API request failed: ${safeBodySnippet(err instanceof Error ? err.message : String(err), token)}`,
     {
       code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-      context: { ...UNKNOWN_OUTCOME },
+      context: isPreSendFailure(err) ? {} : { ...UNKNOWN_OUTCOME },
       cause,
     },
   );
@@ -417,13 +418,16 @@ async function sendChatPostMessage(
   let data: unknown;
   try {
     data = JSON.parse(responseText);
-  } catch (err) {
+  } catch {
     throw new CogniPipeError(
       `Slack API returned a response that could not be parsed as JSON: ${safeBodySnippet(responseText, token)}`,
       {
         code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
         context: { status: response.status, ...UNKNOWN_OUTCOME },
-        cause: sanitizeCause(err, [token]),
+        // Parser text quotes the body and can hold part of the token, so it is never attached.
+        cause: Object.assign(new Error('Response body was not valid JSON.'), {
+          name: 'SyntaxError',
+        }),
       },
     );
   }
@@ -433,7 +437,7 @@ async function sendChatPostMessage(
       'Slack API returned an unexpected response (expected a JSON object).',
       {
         code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-        context: { body: safeBodySnippet(responseText, token), ...UNKNOWN_OUTCOME },
+        context: { ...UNKNOWN_OUTCOME },
       },
     );
   }
@@ -445,7 +449,7 @@ async function sendChatPostMessage(
   if (typeof result.ok !== 'boolean') {
     throw new CogniPipeError('Slack API returned a response without a boolean "ok" field.', {
       code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-      context: { body: safeBodySnippet(responseText, token), ...UNKNOWN_OUTCOME },
+      context: { ...UNKNOWN_OUTCOME },
     });
   }
 
@@ -476,7 +480,7 @@ async function sendChatPostMessage(
       {
         code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
         // Slack said ok: true, so the message was posted; only its id could not be read.
-        context: { body: safeBodySnippet(responseText, token), ...UNKNOWN_OUTCOME },
+        context: { ...UNKNOWN_OUTCOME },
       },
     );
   }

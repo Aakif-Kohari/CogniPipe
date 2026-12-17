@@ -33,7 +33,7 @@ jobs:
               state: 'open',
               per_page: 100,
             });
-            if (open.some(issue => !issue.pull_request && issue.title === title)) {
+            if (open.some(issue => !issue.pull_request && issue.user?.login === 'github-actions[bot]' && issue.title === title)) {
               console.log('A reminder issue is already open — nothing to do.');
               return;
             }

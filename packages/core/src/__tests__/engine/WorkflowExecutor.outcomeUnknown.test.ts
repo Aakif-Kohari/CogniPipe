@@ -15,10 +15,10 @@ import type {
   NodeOutput,
   WorkflowConfig,
 } from '@cognipipe/types';
-import { WorkflowExecutor } from '../../engine/WorkflowExecutor';
-import { NodeRegistry } from '../../engine/NodeRegistry';
-import { CogniPipeError, isCogniPipeError } from '../../errors/CogniPipeError';
-import { COGNIPIPE_ERROR_CODES } from '../../errors/errorCodes';
+import { WorkflowExecutor } from '../../engine/WorkflowExecutor.js';
+import { NodeRegistry } from '../../engine/NodeRegistry.js';
+import { CogniPipeError, isCogniPipeError } from '../../errors/CogniPipeError.js';
+import { COGNIPIPE_ERROR_CODES } from '../../errors/errorCodes.js';
 
 // ---- Inline test doubles — do not import from @cognipipe/sdk ----
 
@@ -196,6 +196,35 @@ describe('WorkflowExecutor outcomeUnknown across retries', () => {
     );
 
     expect(at(result.stepErrors, 0).outcomeUnknown).toBe(true);
+  });
+});
+
+describe('WorkflowExecutor unknown outcome with a non-Error first failure', () => {
+  it('still adds the steps when the first fatal error has no Error cause', async () => {
+    const registry = new NodeRegistry();
+    registry.register('@cognipipe/node-throw', ThrowingNode);
+
+    const err: unknown = await new WorkflowExecutor(registry)
+      .run(
+        buildWorkflow([
+          {
+            name: 'write',
+            uses: '@cognipipe/node-throw',
+            config: { thrown: unknownOutcomeError() },
+            continueOnError: true,
+          },
+          {
+            name: 'boom',
+            uses: '@cognipipe/node-throw',
+            config: { thrown: 'plain string' },
+            dependsOn: ['write'],
+          },
+        ]),
+      )
+      .catch((e: unknown) => e);
+
+    expect(isCogniPipeError(err) && err.cause).toBeUndefined();
+    expect(isCogniPipeError(err) && err.context?.['outcomeUnknownSteps']).toEqual(['write']);
   });
 });
 

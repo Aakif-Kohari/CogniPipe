@@ -40,6 +40,11 @@ import { COGNIPIPE_ERROR_CODES } from '../errors/errorCodes.js';
 import { isOutcomeUnknown } from '../errors/outcomeUnknown.js';
 import { describeReceived } from '../errors/redaction.js';
 
+/** True when the failure says it must not be attempted again (e.g. an over-long Retry-After). */
+function isNotRetryable(err: unknown): boolean {
+  return err instanceof CogniPipeError && err.context?.['retryable'] === false;
+}
+
 /** Redacted (URL credentials) and bounded (80 characters) copy of a workflow-file string for a diagnostic. */
 function safeText(value: string): string {
   return String(describeReceived(value));
@@ -489,6 +494,8 @@ export class WorkflowExecutor {
     // for its own `dependsOn` completions, runs the step via `#runStep()`,
     // and settles its own completion signal so dependents can proceed.
     let fatalError: unknown;
+    // Every failed step whose write may have taken effect, fatal or not.
+    const unknownSteps: string[] = [];
 
     const chains = config.steps.map(step => {
       const deps = step.dependsOn ?? [];
@@ -523,10 +530,16 @@ export class WorkflowExecutor {
               scheduleContextWrite,
             );
             if (stepError !== undefined) {
+              if (stepError.outcomeUnknown === true) {
+                unknownSteps.push(safeText(step.name));
+              }
               stepErrors.push(stepError);
             }
             completion.resolve();
           } catch (err) {
+            if (isOutcomeUnknown(err)) {
+              unknownSteps.push(safeText(step.name));
+            }
             if (fatalError === undefined) {
               fatalError = err;
             }
@@ -552,6 +565,18 @@ export class WorkflowExecutor {
     await writeQueue;
 
     if (fatalError !== undefined) {
+      // The rejection carries only the first fatal error, so name every other uncertain write too.
+      if (unknownSteps.length > 0 && fatalError instanceof CogniPipeError) {
+        throw new CogniPipeError(fatalError.message, {
+          code: fatalError.code,
+          context: {
+            ...fatalError.context,
+            outcomeUnknown: true,
+            outcomeUnknownSteps: unknownSteps,
+          },
+          cause: isError(fatalError.cause) ? fatalError.cause : undefined,
+        });
+      }
       throw fatalError;
     }
 
@@ -648,6 +673,7 @@ export class WorkflowExecutor {
           sawUnknownOutcome ||= isOutcomeUnknown(attemptErr);
           if (
             attemptIndex + 1 >= maxAttempts ||
+            isNotRetryable(attemptErr) ||
             (step.retry?.onUnknownOutcome === 'stop' && isOutcomeUnknown(attemptErr))
           ) {
             // Retries exhausted (or none configured) — rethrow so the

@@ -226,6 +226,16 @@ describe.each(actions)('SlackMessageNode %s hardening', (_action, baseConfig) =>
       expect(isOutcomeUnknown(await failure(baseConfig))).toBe(true);
     });
 
+    it('does not flag a connection refused before anything was sent', async () => {
+      queueFetch(
+        Object.assign(new TypeError('fetch failed'), {
+          cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+        }),
+      );
+
+      expect(isOutcomeUnknown(await failure(baseConfig))).toBe(false);
+    });
+
     it('flags a timeout', async () => {
       // DOMException is not `instanceof Error` inside Jest's sandbox, so queueFetch() cannot carry it.
       global.fetch = jest

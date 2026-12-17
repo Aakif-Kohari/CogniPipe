@@ -89,7 +89,8 @@ export function parseRetryAfter(headerValue: string): number | null {
   if (DELAY_SECONDS_PATTERN.test(headerValue)) {
     const delayMs = Number(headerValue) * 1000;
     // A very long digit string overflows to Infinity, which would make the retry sleep forever.
-    return Number.isSafeInteger(delayMs) ? delayMs : null;
+    // Oversized is not malformed: clamp it so the ceiling in execute() refuses it.
+    return Number.isSafeInteger(delayMs) ? delayMs : Number.MAX_SAFE_INTEGER;
   }
 
   if (IMF_FIXDATE_PATTERN.test(headerValue)) {
@@ -183,7 +184,12 @@ export const RetryManager = {
               `RetryManager: the provider asked for a ${Math.ceil(delayMs / 1000)}s wait, longer than the ${MAX_RETRY_AFTER_MS / 1000}s maximum. Not retrying.`,
               {
                 code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-                context: { retryAfterMs: delayMs, maxRetryAfterMs: MAX_RETRY_AFTER_MS },
+                context: {
+                  retryAfterMs: delayMs,
+                  maxRetryAfterMs: MAX_RETRY_AFTER_MS,
+                  // Tells the engine's step-level retry not to call the provider again either.
+                  retryable: false,
+                },
                 cause: err instanceof Error ? err : undefined,
               },
             );

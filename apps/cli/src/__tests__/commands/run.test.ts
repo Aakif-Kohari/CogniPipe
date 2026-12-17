@@ -193,6 +193,24 @@ describe('cognipipe run', () => {
     expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('may already have taken effect'));
   });
 
+  it('warns with step names when a fatally failed step has outcomeUnknownSteps', async () => {
+    mockParseFile.mockResolvedValue({});
+    mockValidate.mockReturnValue(makeConfig());
+    mockRun.mockRejectedValue(
+      new CogniPipeError('Step "step-1" failed: connection reset', {
+        code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+        context: { outcomeUnknown: true, outcomeUnknownSteps: ['step-1', 'step-2'] },
+      }),
+    );
+
+    const exitCode = await run(['workflow.yaml']);
+
+    expect(exitCode).toBe(1);
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining('A failed step (step-1, step-2) may already have taken effect'),
+    );
+  });
+
   it('exits 1 with a WORKFLOW_PARSE_ERROR when the workflow file is not found', async () => {
     mockParseFile.mockRejectedValue(
       new CogniPipeError('Failed to read workflow file', {

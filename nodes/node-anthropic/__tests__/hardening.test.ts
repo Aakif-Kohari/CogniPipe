@@ -269,6 +269,15 @@ describe.each(cases)('$name hardening', testCase => {
       expect(err.message).not.toContain(KEY);
     });
 
+    it('does not flag a connection refused before anything was sent', async () => {
+      const refused = Object.assign(new TypeError('fetch failed'), {
+        cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+      });
+      queueFetch(refused);
+
+      expect((await failure(testCase)).context?.['outcomeUnknown']).toBeUndefined();
+    });
+
     it('records only the host, never the full baseUrl, in a timeout context', async () => {
       global.fetch = jest
         .fn()

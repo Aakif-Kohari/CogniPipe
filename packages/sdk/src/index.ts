@@ -56,4 +56,5 @@ export {
   sanitizeCause,
   OUTCOME_UNKNOWN_CONTEXT_KEY,
   isOutcomeUnknown,
+  isPreSendFailure,
 } from '@cognipipe/core';

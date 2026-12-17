@@ -33,6 +33,9 @@ const MAX_LABEL_CHARS = 64;
 /** `user:password@` at the start of a URL. Anchored, so matching stays linear on huge strings. */
 const URL_USERINFO = /^(\s*[a-z][a-z0-9+.-]*:\/\/)[^/?#\\]*@/i;
 
+/** Query or fragment of a string that starts like a URL. */
+const URL_QUERY = /^(\s*[a-z][a-z0-9+.-]*:\/\/[^?#\s]*)[?#][\s\S]*$/i;
+
 /**
  * Truncates `value` to `maxChars`, appending a marker stating how much was hidden.
  * Values already within the bound are returned unchanged, so short scalars stay
@@ -143,7 +146,7 @@ export function boundedErrorText(
  * - Short strings, finite numbers and booleans pass through unchanged, so a message
  *   like `Received: 123` reads exactly as it did before.
  * - Long strings are excerpted to `maxChars`.
- * - A string that starts with a URL containing `user:password@` has that part replaced.
+ * - A string that starts with a URL has `user:password@`, the query and the fragment replaced.
  * - `NaN` / `Infinity` / `bigint` / `symbol` become strings (not JSON-serialisable).
  * - Arrays become `[Array(length=N)]`; other objects become `[ConstructorName]`
  *   (`[Object]` for plain and null-prototype objects). Contents are never copied.
@@ -171,7 +174,10 @@ export function describeReceived(
 
   switch (typeof value) {
     case 'string':
-      return excerpt(value.replace(URL_USERINFO, `$1${REDACTED}@`), maxChars);
+      return excerpt(
+        value.replace(URL_USERINFO, `$1${REDACTED}@`).replace(URL_QUERY, `$1?${REDACTED}`),
+        maxChars,
+      );
     case 'number':
       return Number.isFinite(value) ? value : String(value);
     case 'boolean':

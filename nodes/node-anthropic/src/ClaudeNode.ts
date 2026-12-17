@@ -18,6 +18,7 @@ import {
   describeReceived,
   MAX_RECEIVED_STRING_CHARS,
   OUTCOME_UNKNOWN_CONTEXT_KEY,
+  isPreSendFailure,
   sanitizeCause,
 } from '@cognipipe/core';
 import { URL } from 'node:url';
@@ -235,7 +236,7 @@ export class ClaudeNode extends BaseNode {
             `Anthropic API request failed: ${boundedErrorText(err instanceof Error ? err.message : String(err), secrets)}`,
             {
               code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-              context: { ...UNKNOWN_OUTCOME },
+              context: isPreSendFailure(err) ? {} : { ...UNKNOWN_OUTCOME },
               cause: sanitizeCause(err, secrets),
             },
           );

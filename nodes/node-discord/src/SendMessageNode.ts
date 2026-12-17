@@ -24,6 +24,7 @@ import {
   CogniPipeError,
   COGNIPIPE_ERROR_CODES,
   OUTCOME_UNKNOWN_CONTEXT_KEY,
+  isPreSendFailure,
   excerpt,
   isCogniPipeError,
   redactSecrets,
@@ -503,7 +504,7 @@ function toRequestError(
   }
   return new CogniPipeError(`Discord webhook request failed: ${safeErrorText(detail, secrets)}`, {
     code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-    context: { ...UNKNOWN_OUTCOME },
+    context: isPreSendFailure(err) ? {} : { ...UNKNOWN_OUTCOME },
     cause: sanitizeCause(err, secrets),
   });
 }

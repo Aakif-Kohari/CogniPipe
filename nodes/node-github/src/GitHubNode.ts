@@ -22,6 +22,7 @@ import {
   isCogniPipeError,
   COGNIPIPE_ERROR_CODES,
   OUTCOME_UNKNOWN_CONTEXT_KEY,
+  isPreSendFailure,
   boundedErrorText,
   sanitizeCause,
 } from '@cognipipe/core';
@@ -574,7 +575,7 @@ async function githubRequest(options: GitHubRequestOptions): Promise<unknown> {
             redirect: 'manual',
           });
         } catch (err) {
-          throw requestFailedError(err, token, mayHaveActed);
+          throw requestFailedError(err, token, mayHaveActed && !isPreSendFailure(err));
         }
         const location =
           response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
@@ -637,12 +638,21 @@ async function githubRequest(options: GitHubRequestOptions): Promise<unknown> {
       try {
         return JSON.parse(bodyText) as unknown;
       } catch (err) {
+        // V8's SyntaxError quotes the body, which can hold PART of the token that exact-match
+        // redaction cannot remove, so parser text is never echoed.
+        const isSyntaxError = (Object(err) as { name?: unknown }).name === 'SyntaxError';
         throw new CogniPipeError(
-          `GitHub API returned a response that could not be parsed as JSON: ${toErrorText(err instanceof Error ? err.message : String(err), token)}`,
+          isSyntaxError
+            ? 'GitHub API returned a response that could not be parsed as JSON.'
+            : `GitHub API returned a response that could not be parsed as JSON: ${toErrorText(String(err), token)}`,
           {
             code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
             ...(mayHaveActed ? { context: unknownOutcome } : {}),
-            cause: sanitizeCause(err, [token]),
+            cause: isSyntaxError
+              ? Object.assign(new Error('Response body was not valid JSON.'), {
+                  name: 'SyntaxError',
+                })
+              : sanitizeCause(err, [token]),
           },
         );
       }
