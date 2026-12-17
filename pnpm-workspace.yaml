@@ -5,6 +5,7 @@ packages:
 
 allowBuilds:
   '@parcel/watcher': true
+  core-js: false
   'unrs-resolver': true
 
 # minimumReleaseAgeExclude is intentionally absent. It is a temporary escape hatch for
