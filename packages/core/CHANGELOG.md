@@ -1,5 +1,28 @@
 # @cognipipe/core
 
+## 0.7.0
+
+### Minor Changes
+
+- f5525ab: A fatal rejection from `run()` now lists every step whose write may have taken effect in `context.outcomeUnknownSteps`, and `cognipipe run` prints their names. A `Retry-After` above 300 s is no longer retried by the step-level `retry:` either. New `isPreSendFailure()` helper so failures that never left the machine are not reported as `outcomeUnknown`. Rejected URL values no longer echo their query string or fragment.
+- f5525ab: Let a node say that a failed write may already have taken effect. `@cognipipe/core` now exports `OUTCOME_UNKNOWN_CONTEXT_KEY` and `isOutcomeUnknown(err)`. When a step fails and any of its attempts threw a `CogniPipeError` whose `context.outcomeUnknown` is exactly `true`, the `step:error` event (`StepErrorEvent.outcomeUnknown` in `@cognipipe/types`) and the `StepError` entry in `ExecutionResult.stepErrors` carry `outcomeUnknown: true`, so an operator knows that re-running the step can repeat the write. The key is absent for every other failure. The engine's step-level `retry:` still retries by default; set `retry.onUnknownOutcome: 'stop'` to stop it.
+
+  The rejection `run()` throws for a failed step now carries `outcomeUnknown: true` in its `context` too (alongside `runId`), so `cognipipe run` and a scheduler's `onError` see it without a listener. New optional `retry.onUnknownOutcome: 'retry' | 'stop'` (default `'retry'`): with `'stop'` the step-level retry refuses to repeat an attempt that reported an unknown outcome, which is recommended for non-idempotent writes.
+
+- f5525ab: Execution events now carry a `runId` (a UUID generated once per `run()`), and `ExecutionResult` returns the same `runId`, so overlapping runs that share one `WorkflowExecutor` can be told apart. `WorkflowExecutor` gains a public `assertRunnable(config)` (registration + cycle checks without running anything), and `WorkflowScheduler.schedule()` now calls it: a typo'd node type or a cyclic `dependsOn` throws `NODE_NOT_REGISTERED` / `CIRCULAR_DEPENDENCY` when the job is armed instead of at its first fire. **Register every node before calling `schedule()`.** `nextCronRun()` returns `undefined` when `after` falls in a year below 100 instead of silently searching the wrong century.
+
+  **Breaking (typed, pre-1.0):** `runId` is now required on `StepStartEvent`, `StepCompleteEvent`, `StepErrorEvent` and on `ExecutionResult`; code that constructs these objects must add it. The `STEP_EXECUTION_FAILED` rejection from `run()` also carries `runId` in its `context`.
+
+- f5525ab: Add shared error-redaction helpers to `@cognipipe/core`, re-exported from `@cognipipe/sdk`: `excerpt`, `redactSecrets`, `boundedErrorText`, `describeReceived`, `sanitizeCause`, plus `MAX_RECEIVED_STRING_CHARS` and `MAX_ERROR_TEXT_CHARS`.
+
+  `WorkflowValidator`, `defineConfig()` and `BaseNode.validateConfig()` now bound the rejected value they put in `CogniPipeError.context.received`: long strings are cut to 80 characters and objects/arrays become a type summary (`[Object]`, `[Array(length=3)]`) instead of being copied verbatim. `cognipipe run` prints `err.context` in full, so this closes a real leak for workflows containing a sensitive literal or a large piped-in value. Short scalars are unchanged.
+
+### Patch Changes
+
+- Updated dependencies [f5525ab]
+- Updated dependencies [f5525ab]
+  - @cognipipe/types@0.3.0
+
 ## 0.6.1
 
 ### Patch Changes

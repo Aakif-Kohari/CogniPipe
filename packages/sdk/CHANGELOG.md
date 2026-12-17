@@ -1,5 +1,27 @@
 # @cognipipe/sdk
 
+## 0.3.0
+
+### Minor Changes
+
+- f5525ab: A fatal rejection from `run()` now lists every step whose write may have taken effect in `context.outcomeUnknownSteps`, and `cognipipe run` prints their names. A `Retry-After` above 300 s is no longer retried by the step-level `retry:` either. New `isPreSendFailure()` helper so failures that never left the machine are not reported as `outcomeUnknown`. Rejected URL values no longer echo their query string or fragment.
+- f5525ab: Add shared error-redaction helpers to `@cognipipe/core`, re-exported from `@cognipipe/sdk`: `excerpt`, `redactSecrets`, `boundedErrorText`, `describeReceived`, `sanitizeCause`, plus `MAX_RECEIVED_STRING_CHARS` and `MAX_ERROR_TEXT_CHARS`.
+
+  `WorkflowValidator`, `defineConfig()` and `BaseNode.validateConfig()` now bound the rejected value they put in `CogniPipeError.context.received`: long strings are cut to 80 characters and objects/arrays become a type summary (`[Object]`, `[Array(length=3)]`) instead of being copied verbatim. `cognipipe run` prints `err.context` in full, so this closes a real leak for workflows containing a sensitive literal or a large piped-in value. Short scalars are unchanged.
+
+- f5525ab: Add credential-destination allow-lists and opt-in rate-limit retries for integration nodes. `assertCredentialEnvAllowed()` and `assertCredentialHostAllowed()` let a node refuse to read an environment variable, or send a credential to a host, that the operator has not approved. The policy comes from the process environment (`COGNIPIPE_ALLOWED_ENV_VARS`, `COGNIPIPE_ALLOWED_HOSTS`), never from the untrusted workflow file; unset or blank means no restriction, so existing workflows are unaffected. Also new: `RateLimitPolicySchema` (the shared `rateLimitPolicy` config shape) and `RateLimitError`, which `RetryManager.execute()` retries on HTTP 429 with exponential backoff and `Retry-After` support. `OUTCOME_UNKNOWN_CONTEXT_KEY` and `isOutcomeUnknown` are re-exported from `@cognipipe/core`.
+
+  Also new: `readHeaderSafeCredential()` (trims a header credential and rejects whitespace, control and non-ASCII characters with `NODE_CONFIG_INVALID` before any request; the value is never echoed) and `MAX_RETRY_AFTER_MS`. `RetryManager` now refuses a provider `Retry-After` longer than 300 s (it fails with `STEP_EXECUTION_FAILED` instead of sleeping), and `RateLimitPolicySchema.initialDelayMs` is capped at 60 000.
+
+### Patch Changes
+
+- Updated dependencies [f5525ab]
+- Updated dependencies [f5525ab]
+- Updated dependencies [f5525ab]
+- Updated dependencies [f5525ab]
+  - @cognipipe/core@0.7.0
+  - @cognipipe/types@0.3.0
+
 ## 0.2.7
 
 ### Patch Changes
