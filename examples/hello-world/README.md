@@ -19,16 +19,14 @@ response body — see the
 
 ## How to run
 
-> ⚠️ **This workflow cannot be executed end-to-end yet — not because
-> `cognipipe run` doesn't exist, but because neither node package it depends on
-> is resolvable from the CLI's runtime context.** `cognipipe run` dynamically
-> imports each step's `uses` package at execution time; since neither
-> `@cognipipe/node-http` nor `@cognipipe/node-transform` is installed as a
-> dependency of a project that also has `cognipipe` installed, the import fails
-> and `run` reports `NODE_NOT_REGISTERED` — the same reason `cognipipe test`'s
-> node availability check shows ❌ below. This example exists to demonstrate
-> the intended `workflow.yaml` syntax and give node implementers a concrete
-> reference scenario.
+> ⚠️ **This workflow cannot run end-to-end yet because `@cognipipe/node-transform`
+> is not published to npm.** `@cognipipe/node-http` **is** published (`0.2.0`).
+> Install `cognipipe` and `@cognipipe/node-http` together in one project (see the
+> [Getting Started guide](https://aakif-kohari.github.io/CogniPipe/)), copy
+> `workflow.yaml` there, and `cognipipe test` will show ✅ for `node-http` and ❌ for
+> `node-transform`. `cognipipe run` reports `NODE_NOT_REGISTERED` for the transform
+> step **before any step executes** — the executor validates every `uses` upfront.
+> Once `node-transform` is published, this workflow runs with zero changes.
 
 The `cognipipe test <workflow-file>` command validates a workflow and previews
 its execution order **without executing any nodes**. From the repo root, after
@@ -44,13 +42,12 @@ dependencies (`@cognipipe/core`, `@cognipipe/types`) in the right order. Using
 `pnpm --filter cognipipe build` alone runs only the CLI's `tsc` and fails on a
 fresh checkout because the dependency `.d.ts` files are not built yet.
 
-`cognipipe test` also checks whether each `uses` package can be resolved from
-the CLI's context. Neither `@cognipipe/node-http` nor `@cognipipe/node-transform`
-is declared as a dependency of the `cognipipe` CLI package, so both availability
-checks fail today — this reflects the package-resolution boundary, not the
-implementation status of the nodes (`node-http` and `node-transform` are both
-implemented; see [Nodes used](#nodes-used) below). The structural checks — parse, schema
-validation, `dependsOn` references, and cycle detection — still pass.
+`cognipipe test` also checks whether each `uses` package resolves from the CLI's
+installation. In a project where `cognipipe` and `@cognipipe/node-http` are installed
+together, `node-http` shows ✅ and only `node-transform` shows ❌. (Running the CLI
+directly from this repo's `apps/cli/dist` still shows ❌ for both, because neither
+node is a dependency of the CLI package inside this workspace — that reflects the
+workspace resolution boundary, not node-http's publish status.)
 
 For a guarantee that the YAML is structurally valid **today**, use the snippet
 in [Validate the YAML now](#validate-the-yaml-now) below. It exercises the same
@@ -103,6 +100,6 @@ example.
 
 The `fetch-fact` step is fully specified against the implemented `node-http`
 config (`url`, `method`), and the `log-result` step against the implemented
-`node-transform` config (`operation`, `inputPath`, `fields`). Both packages are
-still private and unpublished, so the workflow cannot run end to end until they
-can be resolved from the CLI (see [How to run](#how-to-run)).
+`node-transform` config (`operation`, `inputPath`, `fields`). `node-transform`
+is still private and unpublished, so the workflow cannot run end to end until
+it can be resolved from the CLI (see [How to run](#how-to-run)).

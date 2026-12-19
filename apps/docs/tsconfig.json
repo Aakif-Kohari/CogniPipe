@@ -1,0 +1,12 @@
+/**
+ * Editor and type-checking settings for the docs site. Docusaurus compiles the
+ * TypeScript config files itself, so `docusaurus build` does not read this file.
+ */
+{
+  "extends": "@docusaurus/tsconfig",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "strict": true
+  },
+  "exclude": [".docusaurus", "build"]
+}

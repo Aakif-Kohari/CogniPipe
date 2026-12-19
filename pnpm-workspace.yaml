@@ -5,7 +5,20 @@ packages:
 
 allowBuilds:
   '@parcel/watcher': true
+  core-js: false
   'unrs-resolver': true
+
+# Security overrides for docs-only transitive dependencies (Socket criticals +
+# pnpm audit findings). @docusaurus/core@3.10.2 is the latest release and still
+# resolves the vulnerable versions below. Remove each entry once the Docusaurus
+# dependency tree ships the patched version natively — re-run `pnpm audit` and
+# let Socket re-scan after any Docusaurus upgrade to confirm.
+overrides:
+  css-what: ^8.1.0
+  serialize-javascript: ^7.1.5
+  tinypool: ^2.2.0
+  uuid: ^11.1.1
+  websocket-driver: ^0.8.3
 
 # minimumReleaseAgeExclude is intentionally absent. It is a temporary escape hatch for
 # a version published more recently than the configured minimum release age. Add an

@@ -3,6 +3,7 @@ import {
   detectCycles,
   topologicalSort,
   validateDependsOnReferences,
+  validateContextReferences,
 } from '../../validation/dag.ts';
 
 describe('detectCycles', () => {
@@ -155,5 +156,125 @@ describe('topologicalSort', () => {
       { name: 'b', dependsOn: ['a'] },
     ]);
     expect(order).toEqual(['a', 'b']);
+  });
+});
+
+describe('validateContextReferences', () => {
+  it('returns no errors when a step reads a direct dependency', () => {
+    const errors = validateContextReferences([
+      { name: 'a', config: { url: 'https://example.com' } },
+      { name: 'b', dependsOn: ['a'], config: { body: '{{ steps.a.output.body }}' } },
+    ]);
+    expect(errors).toEqual([]);
+  });
+
+  it('accepts a transitive dependency (A → B → C may read A)', () => {
+    const errors = validateContextReferences([
+      { name: 'a' },
+      { name: 'b', dependsOn: ['a'] },
+      { name: 'c', dependsOn: ['b'], config: { x: '{{ steps.a.output.value }}' } },
+    ]);
+    expect(errors).toEqual([]);
+  });
+
+  it('flags a read without dependsOn, naming both steps and the fix', () => {
+    const errors = validateContextReferences([
+      { name: 'fetch-fact' },
+      { name: 'send-fact', config: { body: '{{ steps.fetch-fact.output.body.fact }}' } },
+    ]);
+    expect(errors).toEqual([
+      'Step "send-fact" reads output of "fetch-fact" but does not depend on it. Add "fetch-fact" to its dependsOn (directly or via another step).',
+    ]);
+  });
+
+  it('flags a reference to a step that does not exist', () => {
+    const errors = validateContextReferences([
+      { name: 'a', config: { x: '{{ steps.ghost.output.value }}' } },
+    ]);
+    expect(errors).toEqual(['Step "a" references "ghost", which is not a step in this workflow.']);
+  });
+
+  it('flags a self-reference', () => {
+    const errors = validateContextReferences([
+      { name: 'a', config: { x: '{{ steps.a.output.value }}' } },
+    ]);
+    expect(errors).toEqual([
+      'Step "a" references its own output, which does not exist until the step completes.',
+    ]);
+  });
+
+  it('ignores tokens that are not steps references, and plain strings', () => {
+    const errors = validateContextReferences([
+      { name: 'a', config: { x: '{{ trigger.payload }}', y: 'plain text' } },
+    ]);
+    expect(errors).toEqual([]);
+  });
+
+  it('scans strings inside nested objects and arrays', () => {
+    const errors = validateContextReferences([
+      { name: 'a' },
+      { name: 'b', config: { headers: { auth: ['{{ steps.a.output.token }}'] } } },
+    ]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain('does not depend on it');
+  });
+
+  it('returns no errors when no step has a config', () => {
+    expect(validateContextReferences([{ name: 'a' }, { name: 'b', dependsOn: ['a'] }])).toEqual([]);
+  });
+
+  it('reports each unordered reference once even when used twice', () => {
+    const errors = validateContextReferences([
+      { name: 'a' },
+      { name: 'b', config: { x: '{{ steps.a.output.one }}', y: '{{ steps.a.output.two }}' } },
+    ]);
+    expect(errors).toHaveLength(1);
+  });
+
+  it('supports hyphenated step names and bracket notation', () => {
+    const errors = validateContextReferences([
+      { name: 'fetch-issues' },
+      {
+        name: 'b',
+        dependsOn: ['fetch-issues'],
+        config: { x: '{{ steps.fetch-issues.output.items[0].name }}' },
+      },
+    ]);
+    expect(errors).toEqual([]);
+  });
+
+  it('terminates on a cyclic dependsOn graph (cycles are reported by detectCycles)', () => {
+    const errors = validateContextReferences([
+      { name: 'a', dependsOn: ['b'], config: { x: '{{ steps.b.output.v }}' } },
+      { name: 'b', dependsOn: ['a'], config: { x: '{{ steps.a.output.v }}' } },
+    ]);
+    expect(errors).toEqual([]);
+  });
+
+  it('ignores non-string config leaves (numbers, booleans, null) while still scanning strings', () => {
+    const errors = validateContextReferences([
+      { name: 'a' },
+      {
+        name: 'b',
+        config: { count: 3, enabled: true, nothing: null, body: '{{ steps.a.output.x }}' },
+      },
+    ]);
+    expect(errors).toEqual([
+      'Step "b" reads output of "a" but does not depend on it. Add "a" to its dependsOn (directly or via another step).',
+    ]);
+  });
+
+  it('ignores a steps. token with no valid step name after the prefix', () => {
+    const errors = validateContextReferences([
+      { name: 'a', config: { x: '{{ steps. }}', y: '{{ steps.9bad.output }}' } },
+    ]);
+    expect(errors).toEqual([]);
+  });
+
+  it('terminates when dependsOn names a step that does not exist', () => {
+    const errors = validateContextReferences([
+      { name: 'a', dependsOn: ['ghost'], config: { x: '{{ steps.ghost.output.v }}' } },
+    ]);
+    expect(errors).toEqual(['Step "a" references "ghost", which is not a step in this workflow.']);
   });
 });

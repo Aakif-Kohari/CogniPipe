@@ -375,7 +375,8 @@ export class WorkflowExecutor {
         const uses = safeText(step.uses);
         throw new CogniPipeError(
           `Step "${stepName}" uses "${uses}", which is not registered in the NodeRegistry. ` +
-            `Register it with registry.register('${uses}', YourNodeClass) before running the workflow.`,
+            `Using the CLI? Install the package in the same project as cognipipe. ` +
+            `Embedding the engine? Register it with registry.register('${uses}', YourNodeClass) before running the workflow.`,
           {
             code: COGNIPIPE_ERROR_CODES.NODE_NOT_REGISTERED,
             context: { stepName, uses },
