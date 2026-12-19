@@ -208,3 +208,82 @@ export function topologicalSort(
 
   return result.length === steps.length ? result : null;
 }
+
+/** Matches `{{ expression }}` tokens. Same ReDoS-safe shape as core's interpolation engine. */
+const TOKEN_PATTERN = /{{([^{}]+)}}/g;
+
+/** Recursively collects every string leaf in a config value. */
+function collectStrings(value: unknown, out: string[]): void {
+  if (typeof value === 'string') {
+    out.push(value);
+  } else if (Array.isArray(value)) {
+    for (const item of value) collectStrings(item, out);
+  } else if (value !== null && typeof value === 'object') {
+    for (const nested of Object.values(value)) collectStrings(nested, out);
+  }
+}
+
+/** Extracts the step name from a `steps.<name>...` expression, or null if not a steps reference. */
+function referencedStepName(expression: string): string | null {
+  const trimmed = expression.trim();
+  if (!trimmed.startsWith('steps.')) return null;
+  const match = trimmed.slice('steps.'.length).match(/^[a-z][a-z0-9-_]*/);
+  return match ? match[0] : null;
+}
+
+/**
+ * Validates that every `{{ steps.<name>... }}` reference in a step's config is
+ * ordered by dependsOn: the referenced step must be in the step's transitive
+ * dependency closure. Also flags references to unknown steps and self-references.
+ * Only interpolation tokens are checked — bare path-style config fields are not.
+ * Cycle-safe: the closure walk uses a visited set (cycles are reported by detectCycles).
+ */
+export function validateContextReferences(
+  steps: Array<{ name: string; dependsOn?: string[]; config?: Record<string, unknown> }>,
+): string[] {
+  const byName = new Map(steps.map(step => [step.name, step]));
+  const errors: string[] = [];
+
+  for (const step of steps) {
+    const allowed = new Set<string>();
+    const stack = [...(step.dependsOn ?? [])];
+    while (stack.length > 0) {
+      // The while condition guarantees pop() returns a value — same invariant as detectCycles' frame guard.
+      const dep = stack.pop()!;
+      if (allowed.has(dep)) continue;
+      allowed.add(dep);
+      const depStep = byName.get(dep);
+      if (depStep) stack.push(...(depStep.dependsOn ?? []));
+    }
+
+    const strings: string[] = [];
+    collectStrings(step.config ?? {}, strings);
+
+    const reported = new Set<string>();
+    for (const text of strings) {
+      for (const match of text.matchAll(TOKEN_PATTERN)) {
+        // TOKEN_PATTERN's capture group is mandatory, so match[1] is always defined.
+        const ref = referencedStepName(match[1]!);
+        if (ref === null || reported.has(ref)) continue;
+        if (ref === step.name) {
+          reported.add(ref);
+          errors.push(
+            `Step "${step.name}" references its own output, which does not exist until the step completes.`,
+          );
+        } else if (!byName.has(ref)) {
+          reported.add(ref);
+          errors.push(
+            `Step "${step.name}" references "${ref}", which is not a step in this workflow.`,
+          );
+        } else if (!allowed.has(ref)) {
+          reported.add(ref);
+          errors.push(
+            `Step "${step.name}" reads output of "${ref}" but does not depend on it. Add "${ref}" to its dependsOn (directly or via another step).`,
+          );
+        }
+      }
+    }
+  }
+
+  return errors;
+}
