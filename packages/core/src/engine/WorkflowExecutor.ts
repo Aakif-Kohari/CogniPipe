@@ -38,7 +38,7 @@ import { detectCycles } from './dag.js';
 import { CogniPipeError } from '../errors/CogniPipeError.js';
 import { COGNIPIPE_ERROR_CODES } from '../errors/errorCodes.js';
 import { isOutcomeUnknown } from '../errors/outcomeUnknown.js';
-import { describeReceived } from '../errors/redaction.js';
+import { describeReceived, excerpt, MAX_ERROR_TEXT_CHARS } from '../errors/redaction.js';
 
 /** True when the failure says it must not be attempted again (e.g. an over-long Retry-After). */
 function isNotRetryable(err: unknown): boolean {
@@ -759,13 +759,18 @@ export class WorkflowExecutor {
         };
       }
 
-      throw new CogniPipeError(`Step "${step.name}" failed: ${describeThrown(err)}`, {
-        code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
-        // runId and outcomeUnknown let a caller of run() (the CLI, a scheduler's onError) correlate
-        // the failure and learn that the write may have taken effect, without a listener.
-        context: { runId, stepName: step.name, uses: step.uses, ...unknownOutcome },
-        cause: isError(err) ? err : undefined,
-      });
+      const detail = excerpt(describeThrown(err), MAX_ERROR_TEXT_CHARS);
+      const sentence = detail.replace(/\.?$/, '.');
+      throw new CogniPipeError(
+        `Step "${safeText(step.name)}" failed: ${sentence} Check the step's config and the node's documentation.`,
+        {
+          code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+          // runId and outcomeUnknown let a caller of run() (the CLI, a scheduler's onError) correlate
+          // the failure and learn that the write may have taken effect, without a listener.
+          context: { runId, stepName: step.name, uses: step.uses, ...unknownOutcome },
+          cause: isError(err) ? err : undefined,
+        },
+      );
     }
   }
 

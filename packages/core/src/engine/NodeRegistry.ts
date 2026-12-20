@@ -9,6 +9,10 @@
 import type { IBaseNode } from '@cognipipe/types';
 import { CogniPipeError } from '../errors/CogniPipeError.js';
 import { COGNIPIPE_ERROR_CODES } from '../errors/errorCodes.js';
+import { excerpt } from '../errors/redaction.js';
+
+/** Maximum characters of a constructor's own error text echoed in an error message. */
+const MAX_CONSTRUCTOR_DETAIL_CHARS = 200;
 
 /**
  * A class constructor that produces an IBaseNode instance.
@@ -72,7 +76,7 @@ export class NodeRegistry {
     if (ctor === undefined) {
       const registeredTypes = JSON.stringify(this.listTypes());
       throw new CogniPipeError(
-        `Node "${type}" is not registered. Registered types: ${registeredTypes}. ` +
+        `Node "${excerpt(type)}" is not registered. Registered types: ${registeredTypes}. ` +
           `Ensure the node package is imported and its constructor is passed to NodeRegistry.register() before running the workflow.`,
         { code: COGNIPIPE_ERROR_CODES.NODE_NOT_REGISTERED },
       );
@@ -107,8 +111,10 @@ export class NodeRegistry {
       return new ctor();
     } catch (err) {
       const cause = err instanceof Error ? err : undefined;
+      const detail = excerpt(cause?.message ?? String(err), MAX_CONSTRUCTOR_DETAIL_CHARS);
+      const sentence = detail.replace(/\.?$/, '.');
       throw new CogniPipeError(
-        `Failed to instantiate node "${type}": ${cause?.message ?? String(err)}.`,
+        `Failed to instantiate node "${excerpt(type)}": ${sentence} Check the node's constructor and its dependencies.`,
         { code: COGNIPIPE_ERROR_CODES.NODE_INSTANTIATION_FAILED, cause },
       );
     }

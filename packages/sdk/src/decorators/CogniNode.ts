@@ -7,7 +7,7 @@
  * silently at first workflow execution.
  */
 
-import { CogniPipeError, COGNIPIPE_ERROR_CODES } from '@cognipipe/core';
+import { CogniPipeError, COGNIPIPE_ERROR_CODES, excerpt } from '@cognipipe/core';
 import type { BaseNode } from '../BaseNode.js';
 import type { CogniNodeMeta } from '@cognipipe/types';
 
@@ -73,7 +73,7 @@ export function CogniNode(options: CogniNodeOptions) {
     if (!SEMVER_RE.test(options.version)) {
       throw new CogniPipeError(
         `@CogniNode() on class "${String(context.name)}" has an invalid "version" field. ` +
-          `Expected strict semver (e.g. '1.0.0'). Got: "${options.version}".`,
+          `Expected strict semver (e.g. '1.0.0'). Got: "${excerpt(options.version)}".`,
         {
           code: COGNIPIPE_ERROR_CODES.NODE_INSTANTIATION_FAILED,
           context: { className: context.name, receivedVersion: options.version },

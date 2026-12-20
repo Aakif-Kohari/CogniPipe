@@ -140,8 +140,9 @@ export abstract class BaseNode implements IBaseNode {
 
       const receivedValue = describeReceived(rawReceived);
       const pathLabel = path.length > 0 ? `"${path}"` : '"(root)"';
+      const detail = issue.message.endsWith('.') ? issue.message : `${issue.message}.`;
 
-      throw new CogniPipeError(`Node config validation failed at ${pathLabel}: ${issue.message}`, {
+      throw new CogniPipeError(`Node config validation failed at ${pathLabel}: ${detail}`, {
         code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID,
         context: { path, received: receivedValue },
       });
