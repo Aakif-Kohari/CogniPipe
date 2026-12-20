@@ -9,6 +9,26 @@ import {
 } from '../../errors/redaction';
 
 describe('excerpt', () => {
+  it.each([
+    [42, '42'],
+    [undefined, 'undefined'],
+    [null, 'null'],
+    [{ toString: () => 'custom' }, 'custom'],
+  ])('converts the non-string %p instead of throwing', (value, expected) => {
+    expect(excerpt(value)).toBe(expected);
+  });
+
+  it('bounds a converted non-string value', () => {
+    expect(excerpt({ toString: () => 'y'.repeat(100) }, 10)).toBe(
+      'yyyyyyyyyy… [truncated, 90 more characters]',
+    );
+  });
+
+  it('never throws on a value that cannot be converted', () => {
+    expect(excerpt(Object.create(null))).toBe('[unprintable value]');
+    expect(excerpt(Symbol('s'))).toBe('Symbol(s)');
+  });
+
   it('returns a string shorter than the bound unchanged', () => {
     expect(excerpt('short')).toBe('short');
   });

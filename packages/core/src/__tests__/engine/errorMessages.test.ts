@@ -10,6 +10,7 @@ import { ExecutionContext } from '../../engine/ExecutionContext';
 import { NodeRegistry } from '../../engine/NodeRegistry';
 import { WorkflowExecutor } from '../../engine/WorkflowExecutor';
 import { WorkflowParser } from '../../engine/WorkflowParser';
+import { WorkflowScheduler } from '../../engine/WorkflowScheduler';
 import { WorkflowValidator } from '../../engine/WorkflowValidator';
 import { parseCron } from '../../engine/cron';
 import { resolveTemplate } from '../../engine/interpolation';
@@ -258,5 +259,83 @@ describe('registry, cron and executor messages', () => {
     );
     expect(err?.message.length).toBeLessThan(800);
     expect((err?.cause as Error).message).toHaveLength(5000);
+  });
+});
+
+describe('hostile and untyped values never break the structured error', () => {
+  /** A constructor that throws an Error whose `message` is not a string. */
+  function registryWithBadMessage(message: unknown): NodeRegistry {
+    const registry = new NodeRegistry();
+    registry.register(
+      'bad',
+      class implements IBaseNode {
+        constructor() {
+          throw Object.assign(new Error('placeholder'), { message });
+        }
+        async execute(): Promise<NodeOutput> {
+          return {};
+        }
+      },
+    );
+    return registry;
+  }
+
+  it.each([[42], [undefined], [Object.create(null)]])(
+    'wraps a constructor error with the non-string message %p and keeps the cause',
+    message => {
+      const err = thrown(() => registryWithBadMessage(message).instantiate('bad'));
+      expect(err.code).toBe(COGNIPIPE_ERROR_CODES.NODE_INSTANTIATION_FAILED);
+      expect(err.cause).toBeInstanceOf(Error);
+      expect(err.message.endsWith("Check the node's constructor and its dependencies.")).toBe(true);
+    },
+  );
+
+  it('reports NODE_NOT_REGISTERED for a non-string type instead of a TypeError', () => {
+    const err = thrown(() => new NodeRegistry().get(5 as unknown as string));
+    expect(err.code).toBe(COGNIPIPE_ERROR_CODES.NODE_NOT_REGISTERED);
+  });
+});
+
+describe('scheduler messages bound echoed values', () => {
+  const config = { name: 'wf', version: '1.0.0', steps: [{ name: 'a', uses: 'echo', config: {} }] };
+  const long = 'z'.repeat(5000);
+
+  function makeScheduler(): WorkflowScheduler {
+    const registry = new NodeRegistry();
+    registry.register(
+      'echo',
+      class implements IBaseNode {
+        async execute(): Promise<NodeOutput> {
+          return {};
+        }
+      },
+    );
+    return new WorkflowScheduler(new WorkflowExecutor(registry));
+  }
+
+  it.each([
+    ['timezone', { timezone: long }],
+    ['overlap policy', { overlap: long }],
+  ])('truncates a long %s', (_label, options) => {
+    const err = thrown(() => makeScheduler().schedule(config, '* * * * *', options as never));
+    expect(err.code).toBe(COGNIPIPE_ERROR_CODES.SCHEDULE_INVALID);
+    expect(err.message.length).toBeLessThan(300);
+  });
+
+  it('truncates a long duplicate job id', () => {
+    const scheduler = makeScheduler();
+    const first = scheduler.schedule(config, '* * * * *', { id: long });
+    try {
+      const err = thrown(() => scheduler.schedule(config, '* * * * *', { id: long }));
+      expect(err.message.length).toBeLessThan(400);
+      expect(err.context?.['jobId']).toBe(long);
+    } finally {
+      first.stop();
+    }
+  });
+
+  it('explains a never-firing cron expression', () => {
+    const err = thrown(() => makeScheduler().schedule(config, '0 0 30 2 *'));
+    expect(err.message).toContain('can never fire');
   });
 });

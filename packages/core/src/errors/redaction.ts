@@ -36,12 +36,29 @@ const URL_USERINFO = /^(\s*[a-z][a-z0-9+.-]*:\/\/)[^/?#\\]*@/i;
 /** Query or fragment of a string that starts like a URL. */
 const URL_QUERY = /^(\s*[a-z][a-z0-9+.-]*:\/\/[^?#\s]*)[?#][\s\S]*$/i;
 
+/** Substituted when a value cannot be converted to text (for example a null-prototype object). */
+const UNPRINTABLE = '[unprintable value]';
+
+/** `String(value)` that never throws. */
+function toText(value: unknown): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  try {
+    return String(value);
+  } catch {
+    return UNPRINTABLE;
+  }
+}
+
 /**
  * Truncates `value` to `maxChars`, appending a marker stating how much was hidden.
  * Values already within the bound are returned unchanged, so short scalars stay
  * byte-identical in error messages and existing assertions keep working.
  *
- * @param value - Text to bound.
+ * @param value - Text to bound. A non-string (an untyped caller, a thrown value whose `message`
+ *   is not a string) is converted with `String()`; a value that cannot be converted becomes
+ *   `[unprintable value]`. This function never throws.
  * @param maxChars - Maximum characters to keep. Non-finite or < 1 falls back to
  *   {@link MAX_RECEIVED_STRING_CHARS}.
  *
@@ -51,15 +68,16 @@ const URL_QUERY = /^(\s*[a-z][a-z0-9+.-]*:\/\/[^?#\s]*)[?#][\s\S]*$/i;
  * excerpt('x'.repeat(200)); // → 'xxx… [truncated, 120 more characters]'
  * ```
  */
-export function excerpt(value: string, maxChars: number = MAX_RECEIVED_STRING_CHARS): string {
+export function excerpt(value: unknown, maxChars: number = MAX_RECEIVED_STRING_CHARS): string {
   const limit =
     Number.isFinite(maxChars) && maxChars >= 1 ? Math.floor(maxChars) : MAX_RECEIVED_STRING_CHARS;
+  const text = toText(value);
 
-  if (value.length <= limit) {
-    return value;
+  if (text.length <= limit) {
+    return text;
   }
 
-  return `${value.slice(0, limit)}… [truncated, ${value.length - limit} more characters]`;
+  return `${text.slice(0, limit)}… [truncated, ${text.length - limit} more characters]`;
 }
 
 /**

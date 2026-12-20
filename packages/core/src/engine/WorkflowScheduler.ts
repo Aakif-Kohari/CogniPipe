@@ -24,6 +24,7 @@ import { nextCronRun, parseCron } from './cron.js';
 import type { ParsedCron, SchedulerTimezone } from './cron.js';
 import { CogniPipeError } from '../errors/CogniPipeError.js';
 import { COGNIPIPE_ERROR_CODES } from '../errors/errorCodes.js';
+import { excerpt } from '../errors/redaction.js';
 
 /**
  * Identifies one scheduled tick. Passed to `onComplete` and `onError`.
@@ -208,20 +209,20 @@ export class WorkflowScheduler {
     // the exact literals would silently mean host-local time / overlapping runs.
     if (timezone !== 'utc' && timezone !== 'local') {
       throw new CogniPipeError(
-        `Unsupported timezone "${String(timezone)}". Use 'utc' or 'local' — IANA time zones are not supported.`,
+        `Unsupported timezone "${excerpt(timezone)}". Use 'utc' or 'local' — IANA time zones are not supported.`,
         { code: COGNIPIPE_ERROR_CODES.SCHEDULE_INVALID, context: { timezone } },
       );
     }
     if (overlap !== 'skip' && overlap !== 'allow') {
       throw new CogniPipeError(
-        `Unsupported overlap policy "${String(overlap)}". Use 'skip' or 'allow'.`,
+        `Unsupported overlap policy "${excerpt(overlap)}". Use 'skip' or 'allow'.`,
         { code: COGNIPIPE_ERROR_CODES.SCHEDULE_INVALID, context: { overlap } },
       );
     }
 
     if (explicitId !== undefined && this.#jobs.has(explicitId)) {
       throw new CogniPipeError(
-        `A scheduled job with id "${explicitId}" already exists. Job ids must be unique — pass a different options.id or omit it to auto-generate one.`,
+        `A scheduled job with id "${excerpt(explicitId)}" already exists. Job ids must be unique — pass a different options.id or omit it to auto-generate one.`,
         { code: COGNIPIPE_ERROR_CODES.SCHEDULE_INVALID, context: { jobId: explicitId } },
       );
     }
@@ -233,7 +234,7 @@ export class WorkflowScheduler {
     const first = nextCronRun(parsed, new Date(), timezone);
     if (first === undefined) {
       throw new CogniPipeError(
-        `Cron expression "${cron}" is valid but this schedule can never fire (for example "0 0 30 2 *" — February never has 30 days). Nothing was scheduled.`,
+        `Cron expression "${excerpt(cron)}" is valid but this schedule can never fire (for example "0 0 30 2 *" — February never has 30 days). Nothing was scheduled.`,
         { code: COGNIPIPE_ERROR_CODES.SCHEDULE_INVALID, context: { cron } },
       );
     }
