@@ -121,7 +121,7 @@ describe('parseCron', () => {
     it('names the offending field and value in the error message', () => {
       const err = expectCronError(() => parseCron('60 * * * *'));
       expect(err.message).toBe(
-        'Cron field "minute" has value "60" which is outside 0-59. Expression: "60 * * * *"',
+        'Cron field "minute" has value "60" which is outside 0-59. Expression: "60 * * * *".',
       );
       expect(err.context).toEqual({ field: 'minute', value: '60', expression: '60 * * * *' });
     });

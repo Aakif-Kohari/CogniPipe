@@ -9,6 +9,7 @@
 import type { IExecutionContext } from '@cognipipe/types';
 import { CogniPipeError } from '../errors/CogniPipeError.js';
 import { COGNIPIPE_ERROR_CODES } from '../errors/errorCodes.js';
+import { excerpt } from '../errors/redaction.js';
 
 /**
  * Matches `{{ expression }}` tokens, capturing the raw inner content.
@@ -108,9 +109,12 @@ export function resolveTemplate(template: string, context: IExecutionContext): s
     const expression = rawExpression.trim();
 
     if (expression === '') {
-      throw new CogniPipeError('Context interpolation failed: expression cannot be empty', {
-        code: COGNIPIPE_ERROR_CODES.INTERPOLATION_ERROR,
-      });
+      throw new CogniPipeError(
+        'Context interpolation failed: "{{ }}" contains an empty expression. Reference a context path such as "{{ steps.fetch-data.output }}".',
+        {
+          code: COGNIPIPE_ERROR_CODES.INTERPOLATION_ERROR,
+        },
+      );
     }
 
     // Split on the first "." only to isolate the root context key.
@@ -124,7 +128,7 @@ export function resolveTemplate(template: string, context: IExecutionContext): s
 
     if (storedValue === undefined || storedValue === null) {
       throw new CogniPipeError(
-        `Context interpolation failed: "{{ ${expression} }}" — key "${rootKey}" is not in the context or resolved to null. Ensure the referenced step ran before this one.`,
+        `Context interpolation failed: "{{ ${excerpt(expression)} }}" — key "${excerpt(rootKey)}" is not in the context or resolved to null. Ensure the referenced step ran before this one.`,
         {
           code: COGNIPIPE_ERROR_CODES.INTERPOLATION_ERROR,
           context: { expression, rootKey },
@@ -136,7 +140,7 @@ export function resolveTemplate(template: string, context: IExecutionContext): s
 
     if (resolvedValue === undefined || resolvedValue === null) {
       throw new CogniPipeError(
-        `Context interpolation failed: "{{ ${expression} }}" — path "${remainderPath}" could not be resolved on the stored value or resolved to null.`,
+        `Context interpolation failed: "{{ ${excerpt(expression)} }}" — path "${excerpt(remainderPath)}" could not be resolved on the stored value or resolved to null. Check the path against the producing step's output.`,
         {
           code: COGNIPIPE_ERROR_CODES.INTERPOLATION_ERROR,
           context: { expression, rootKey, remainderPath },
@@ -158,7 +162,7 @@ export function resolveTemplate(template: string, context: IExecutionContext): s
     }
     if (json === undefined) {
       throw new CogniPipeError(
-        `Context interpolation failed: "{{ ${expression} }}" — the resolved value could not be serialized to JSON (circular reference, BigInt, or a toJSON() that threw or returned nothing).`,
+        `Context interpolation failed: "{{ ${excerpt(expression)} }}" — the resolved value could not be serialized to JSON (circular reference, BigInt, or a toJSON() that threw or returned nothing). Return a plain JSON-serializable value from the step.`,
         {
           code: COGNIPIPE_ERROR_CODES.INTERPOLATION_ERROR,
           context: { expression, rootKey, remainderPath },

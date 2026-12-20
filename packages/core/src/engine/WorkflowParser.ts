@@ -21,6 +21,10 @@ import { extname } from 'node:path';
 import { load as loadYAML } from 'js-yaml';
 import { CogniPipeError } from '../errors/CogniPipeError.js';
 import { COGNIPIPE_ERROR_CODES } from '../errors/errorCodes.js';
+import { excerpt } from '../errors/redaction.js';
+
+/** Maximum characters of a parser's own message echoed in an error message. */
+const MAX_PARSER_DETAIL_CHARS = 200;
 
 /** File extensions accepted by WorkflowParser.parseFile(). */
 export const SUPPORTED_EXTENSIONS = ['.yaml', '.yml', '.json'] as const;
@@ -39,6 +43,15 @@ function extractErrorInfo(err: unknown): { message: string; cause: Error | undef
     return { message: String(err), cause: undefined };
   }
   return { message: err.message, cause: err };
+}
+
+/**
+ * First line of a parser message, bounded and ended with a period. js-yaml appends a
+ * multi-line code snippet; the full text stays available on `.cause`.
+ */
+function parserDetail(message: string): string {
+  const detail = excerpt(message.replace(/\n[\s\S]*$/, ''), MAX_PARSER_DETAIL_CHARS).trim();
+  return detail.replace(/\.?$/, '.');
 }
 
 /** Shared empty-content message used by parseYAML, parseJSON, and parseFile. */
@@ -144,10 +157,13 @@ export class WorkflowParser {
       parsed = loadYAML(content);
     } catch (err) {
       const { message, cause } = extractErrorInfo(err);
-      throw new CogniPipeError(`Failed to parse YAML from "${source}": ${message}`, {
-        code: COGNIPIPE_ERROR_CODES.WORKFLOW_PARSE_ERROR,
-        cause,
-      });
+      throw new CogniPipeError(
+        `Failed to parse YAML from "${source}": ${parserDetail(message)} Check the YAML syntax at that line and column.`,
+        {
+          code: COGNIPIPE_ERROR_CODES.WORKFLOW_PARSE_ERROR,
+          cause,
+        },
+      );
     }
 
     if (parsed === null) {
@@ -181,10 +197,13 @@ export class WorkflowParser {
       parsed = JSON.parse(content);
     } catch (err) {
       const { message, cause } = extractErrorInfo(err);
-      throw new CogniPipeError(`Failed to parse JSON from "${source}": ${message}`, {
-        code: COGNIPIPE_ERROR_CODES.WORKFLOW_PARSE_ERROR,
-        cause,
-      });
+      throw new CogniPipeError(
+        `Failed to parse JSON from "${source}": ${parserDetail(message)} Check the JSON syntax near that position.`,
+        {
+          code: COGNIPIPE_ERROR_CODES.WORKFLOW_PARSE_ERROR,
+          cause,
+        },
+      );
     }
 
     if (parsed === null) {

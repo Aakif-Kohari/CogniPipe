@@ -123,7 +123,7 @@ function parseField(
       const parsedStep = parseStrictInt(part.slice(slashIndex + 1));
       if (parsedStep === undefined || parsedStep < 1) {
         throw scheduleInvalid(
-          `Cron field "${name}" has value "${part}" whose step is not an integer >= 1. Expression: "${expression}"`,
+          `Cron field "${name}" has value "${part}" whose step is not an integer >= 1. Expression: "${expression}".`,
           { field: name, value: part, expression },
         );
       }
@@ -142,19 +142,19 @@ function parseField(
         const hi = parseStrictInt(base.slice(dashIndex + 1));
         if (lo === undefined || hi === undefined) {
           throw scheduleInvalid(
-            `Cron field "${name}" has value "${part}" which is not a valid range of integers. Expression: "${expression}"`,
+            `Cron field "${name}" has value "${part}" which is not a valid range of integers. Expression: "${expression}".`,
             { field: name, value: part, expression },
           );
         }
         if (lo < min || lo > max || hi < min || hi > max) {
           throw scheduleInvalid(
-            `Cron field "${name}" has value "${part}" which is outside ${min}-${max}. Expression: "${expression}"`,
+            `Cron field "${name}" has value "${part}" which is outside ${min}-${max}. Use "A-B" with both bounds in ${min}-${max}. Expression: "${expression}".`,
             { field: name, value: part, expression },
           );
         }
         if (lo > hi) {
           throw scheduleInvalid(
-            `Cron field "${name}" has value "${part}" whose range is not ascending (A-B requires A <= B). Expression: "${expression}"`,
+            `Cron field "${name}" has value "${part}" whose range is not ascending (A-B requires A <= B). Expression: "${expression}".`,
             { field: name, value: part, expression },
           );
         }
@@ -164,19 +164,19 @@ function parseField(
         const value = parseStrictInt(base);
         if (value === undefined) {
           throw scheduleInvalid(
-            `Cron field "${name}" has value "${part}" which is not a valid cron term. Expected a star, "N", "A-B" or "A-B/S" with integers in ${min}-${max}. Expression: "${expression}"`,
+            `Cron field "${name}" has value "${part}" which is not a valid cron term. Expected a star, "N", "A-B" or "A-B/S" with integers in ${min}-${max}. Expression: "${expression}".`,
             { field: name, value: part, expression },
           );
         }
         if (value < min || value > max) {
           throw scheduleInvalid(
-            `Cron field "${name}" has value "${part}" which is outside ${min}-${max}. Expression: "${expression}"`,
+            `Cron field "${name}" has value "${part}" which is outside ${min}-${max}. Expression: "${expression}".`,
             { field: name, value: part, expression },
           );
         }
         if (slashIndex !== -1) {
           throw scheduleInvalid(
-            `Cron field "${name}" has value "${part}" — "N/S" is not supported. Use "A-B/S" or a stepped star instead. Expression: "${expression}"`,
+            `Cron field "${name}" has value "${part}" — "N/S" is not supported. Use "A-B/S" or a stepped star instead. Expression: "${expression}".`,
             { field: name, value: part, expression },
           );
         }
@@ -248,7 +248,7 @@ export function parseCron(expression: string): ParsedCron {
   const fields = trimmed.split(/\s+/);
   if (fields.length !== 5) {
     throw scheduleInvalid(
-      `Cron expression must have exactly 5 fields (minute hour day-of-month month day-of-week), received ${fields.length}. Expression: "${expression}"`,
+      `Cron expression must have exactly 5 fields (minute hour day-of-month month day-of-week), received ${fields.length}. Expression: "${expression}".`,
       { expression },
     );
   }

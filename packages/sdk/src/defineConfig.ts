@@ -116,14 +116,12 @@ export function defineConfig<T>(schema: ZodType<T>): ConfigDefinition<T> {
         // root-level failures); the "(root)" label is display-only. This keeps
         // context.path machine-parseable for programmatic consumers.
         const pathLabel = path.length > 0 ? `"${path}"` : '"(root)"';
+        const detail = issue.message.endsWith('.') ? issue.message : `${issue.message}.`;
 
-        throw new CogniPipeError(
-          `Node config validation failed at ${pathLabel}: ${issue.message}`,
-          {
-            code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID,
-            context: { path, received: receivedValue },
-          },
-        );
+        throw new CogniPipeError(`Node config validation failed at ${pathLabel}: ${detail}`, {
+          code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID,
+          context: { path, received: receivedValue },
+        });
       }
 
       return result.data;
