@@ -277,4 +277,52 @@ describe('validateContextReferences', () => {
     ]);
     expect(errors).toEqual(['Step "a" references "ghost", which is not a step in this workflow.']);
   });
+
+  it('flags a reference with empty path segments (steps..a) exactly as the engine resolves it', () => {
+    const errors = validateContextReferences([
+      { name: 'a' },
+      { name: 'b', config: { x: '{{ steps..a.output.body }}' } },
+    ]);
+    expect(errors).toEqual([
+      'Step "b" reads output of "a" but does not depend on it. Add "a" to its dependsOn (directly or via another step).',
+    ]);
+  });
+
+  it('accepts an empty-segment reference when dependsOn declares the producer', () => {
+    const errors = validateContextReferences([
+      { name: 'a' },
+      { name: 'b', dependsOn: ['a'], config: { x: '{{ steps..a.output.body }}' } },
+    ]);
+    expect(errors).toEqual([]);
+  });
+
+  it('still extracts the step name when bracket notation follows it directly', () => {
+    const errors = validateContextReferences([
+      { name: 'a' },
+      { name: 'b', config: { x: '{{ steps.a[0].x }}' } },
+    ]);
+    expect(errors).toEqual([
+      'Step "b" reads output of "a" but does not depend on it. Add "a" to its dependsOn (directly or via another step).',
+    ]);
+  });
+
+  it('ignores a bare steps token with no step name', () => {
+    const errors = validateContextReferences([{ name: 'a', config: { x: '{{ steps }}' } }]);
+    expect(errors).toEqual([]);
+  });
+
+  it('terminates on cyclic config values (YAML anchors can create cycles)', () => {
+    const cyclicObject: Record<string, unknown> = { body: '{{ steps.a.output.x }}' };
+    cyclicObject['self'] = cyclicObject;
+    const cyclicArray: unknown[] = ['{{ steps.a.output.x }}'];
+    cyclicArray.push(cyclicArray);
+
+    const errors = validateContextReferences([
+      { name: 'a' },
+      { name: 'b', config: { obj: cyclicObject, arr: cyclicArray } },
+    ]);
+    expect(errors).toEqual([
+      'Step "b" reads output of "a" but does not depend on it. Add "a" to its dependsOn (directly or via another step).',
+    ]);
+  });
 });

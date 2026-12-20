@@ -212,31 +212,49 @@ export function topologicalSort(
 /** Matches `{{ expression }}` tokens. Same ReDoS-safe shape as core's interpolation engine. */
 const TOKEN_PATTERN = /{{([^{}]+)}}/g;
 
-/** Recursively collects every string leaf in a config value. */
-function collectStrings(value: unknown, out: string[]): void {
+/**
+ * Recursively collects every string leaf in a config value. Tracks visited
+ * containers so cyclic values cannot overflow the stack — YAML anchors can
+ * produce cycles (js-yaml registers the anchor before composing children) and
+ * the schema's z.unknown() values preserve them. `cognipipe test` must survive
+ * untrusted workflow files.
+ */
+function collectStrings(value: unknown, out: string[], seen = new Set<object>()): void {
   if (typeof value === 'string') {
     out.push(value);
-  } else if (Array.isArray(value)) {
-    for (const item of value) collectStrings(item, out);
   } else if (value !== null && typeof value === 'object') {
-    for (const nested of Object.values(value)) collectStrings(nested, out);
+    if (seen.has(value)) return;
+    seen.add(value);
+    const children = Array.isArray(value) ? value : Object.values(value);
+    for (const child of children) collectStrings(child, out, seen);
   }
 }
 
-/** Extracts the step name from a `steps.<name>...` expression, or null if not a steps reference. */
+/**
+ * Extracts the step name from a `steps` reference, using the same normalisation
+ * as core's resolveDotPath: `[n]` becomes `.n` and empty segments are dropped,
+ * so `steps..a.output` references step `a` exactly as the engine resolves it.
+ * Returns null for non-steps expressions and for segments that cannot be a
+ * valid step name.
+ */
 function referencedStepName(expression: string): string | null {
-  const trimmed = expression.trim();
-  if (!trimmed.startsWith('steps.')) return null;
-  const match = trimmed.slice('steps.'.length).match(/^[a-z][a-z0-9-_]*/);
-  return match ? match[0] : null;
+  const segments = expression
+    .trim()
+    .replace(/\[(\d+)\]/g, '.$1')
+    .split('.')
+    .filter(segment => segment.length > 0);
+  if (segments[0] !== 'steps' || segments[1] === undefined) return null;
+  return /^[a-z][a-z0-9_-]*$/.test(segments[1]) ? segments[1] : null;
 }
 
 /**
  * Validates that every `{{ steps.<name>... }}` reference in a step's config is
  * ordered by dependsOn: the referenced step must be in the step's transitive
  * dependency closure. Also flags references to unknown steps and self-references.
- * Only interpolation tokens are checked — bare path-style config fields are not.
- * Cycle-safe: the closure walk uses a visited set (cycles are reported by detectCycles).
+ * Path parsing mirrors the engine's interpolation semantics (empty segments are
+ * dropped, `[n]` becomes `.n`). Only interpolation tokens are checked — bare
+ * path-style config fields are not. Cycle-safe in both the config walk and the
+ * closure walk (dependsOn cycles are reported by detectCycles).
  */
 export function validateContextReferences(
   steps: Array<{ name: string; dependsOn?: string[]; config?: Record<string, unknown> }>,

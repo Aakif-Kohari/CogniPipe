@@ -22,7 +22,7 @@ response body — see the
 > ⚠️ **This workflow cannot run end-to-end yet because `@cognipipe/node-transform`
 > is not published to npm.** `@cognipipe/node-http` **is** published (`0.2.0`).
 > Install `cognipipe` and `@cognipipe/node-http` together in one project (see the
-> [Getting Started guide](https://aakif-kohari.github.io/CogniPipe/)), copy
+> [Getting Started guide](../../apps/docs/docs/getting-started.md)), copy
 > `workflow.yaml` there, and `cognipipe test` will show ✅ for `node-http` and ❌ for
 > `node-transform`. `cognipipe run` reports `NODE_NOT_REGISTERED` for the transform
 > step **before any step executes** — the executor validates every `uses` upfront.

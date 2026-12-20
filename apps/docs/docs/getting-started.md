@@ -74,6 +74,7 @@ Validating workflow: hello-world (1.0.0)
 Structure         ✅ Valid
 dependsOn refs    ✅ No dependsOn references to check
 Circular deps     ✅ No cycles detected
+Context refs      ✅ All step-output references ordered by dependsOn
 Node availability ✅ @cognipipe/node-http (found)
 Execution order:
   1. fetch-fact (@cognipipe/node-http)
@@ -191,6 +192,7 @@ Validating workflow: hello-world (1.0.0)
 Structure         ✅ Valid
 dependsOn refs    ✅ All 1 reference resolves
 Circular deps     ✅ No cycles detected
+Context refs      ✅ All step-output references ordered by dependsOn
 Node availability ✅ @cognipipe/node-http (found)
                   ✅ @cognipipe/node-http (found)
 Execution order:
@@ -220,23 +222,25 @@ A value in `{{ }}` is inserted as plain text and is not escaped. That is why thi
 ### `NODE_NOT_REGISTERED`
 
 ```text
-❌ [NODE_NOT_REGISTERED] Step "fetch-fact" uses "@cognipipe/node-http", which is not registered in the NodeRegistry. Register it with registry.register('@cognipipe/node-http', YourNodeClass) before running the workflow.
+❌ [NODE_NOT_REGISTERED] Step "fetch-fact" uses "@cognipipe/node-http", which is not registered in the NodeRegistry. Using the CLI? Install the package in the same project as cognipipe. Embedding the engine? Register it with registry.register('@cognipipe/node-http', YourNodeClass) before running the workflow.
    Details: {
   "stepName": "fetch-fact",
   "uses": "@cognipipe/node-http"
 }
 ```
 
-The node package is not installed next to the CLI. You can ignore the `registry.register` advice,
-which is meant for people who call the engine from their own code. Install the package in the same
-project as `cognipipe`:
+The node package is not installed next to the CLI. Follow the first sentence: install the package
+in the same project as `cognipipe`:
 
 ```bash
 npm install @cognipipe/node-http
 ```
 
-`cognipipe test` reports the same problem before you run anything, as `❌ ... (not installed)` in the
-`Node availability` row.
+`cognipipe test` reports the same problem before you run anything, in the `Node availability` row:
+
+```text
+Node availability ❌ @cognipipe/node-http (not installed — install @cognipipe/node-http in the same project as cognipipe)
+```
 
 ### `Context interpolation failed`
 
@@ -249,8 +253,18 @@ npm install @cognipipe/node-http
 ```
 
 This is the output after removing `dependsOn` from `send-fact`: it started before `fetch-fact` had
-finished. `cognipipe test` does not catch this, so check that every step lists the steps it reads
-from.
+finished.
+
+`cognipipe test` catches this before you run anything:
+
+```text
+Context refs      ❌ 1 invalid/unordered reference
+                  ❌ Step "send-fact" reads output of "fetch-fact" but does not depend on it. Add "fetch-fact" to its dependsOn (directly or via another step).
+```
+
+The check covers `{{ steps.* }}` interpolation tokens only. Bare path fields that a node interprets
+itself — such as node-transform's `inputPath` — are not validated, so keep listing every step you
+read from in `dependsOn`.
 
 ## Next steps
 
