@@ -1,5 +1,16 @@
 # cognipipe
 
+## 0.2.0
+
+### Minor Changes
+
+- 3f52ebb: `cognipipe test` gains a "Context refs" check: every `{{ steps.<name>... }}` reference must be ordered by dependsOn (transitively), and unknown-step/self references are flagged. The node-availability install hint is now package-manager-neutral instead of hardcoding `pnpm add`.
+
+### Patch Changes
+
+- Updated dependencies [3f52ebb]
+  - @cognipipe/core@0.7.1
+
 ## 0.1.12
 
 ### Patch Changes
