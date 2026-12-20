@@ -1,5 +1,11 @@
 # @cognipipe/core
 
+## 0.7.1
+
+### Patch Changes
+
+- 3f52ebb: Reword NODE_NOT_REGISTERED to be actionable for both audiences: CLI users are told to install the package in the same project as cognipipe; engine embedders keep the registry.register guidance.
+
 ## 0.7.0
 
 ### Minor Changes
