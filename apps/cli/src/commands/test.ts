@@ -11,11 +11,17 @@
  *      — 1 and 2 are reported together as a single "Structure" row.
  *   3. Validate dependsOn references (all names must exist as step names)
  *   4. Detect circular dependencies in the dependsOn DAG
+ *   4b. Validate that every {{ steps.* }} reference is ordered by dependsOn
  *   5. Verify each node package can be dynamically imported
  *   6. Print the execution order (topological sort)
  */
 import { Command } from 'commander';
-import { detectCycles, topologicalSort, validateDependsOnReferences } from '../validation/dag.js';
+import {
+  detectCycles,
+  topologicalSort,
+  validateDependsOnReferences,
+  validateContextReferences,
+} from '../validation/dag.js';
 import type { WorkflowConfig } from '@cognipipe/types';
 
 /** Width of the check-name column before the ✅/❌ icon. Matches the spec's sample output. */
@@ -112,6 +118,21 @@ async function runTest(workflowFilePath: string): Promise<number> {
     errorCount += cycles.length;
   }
 
+  // Check 4b: step-output references must be ordered by dependsOn.
+  const contextErrors = validateContextReferences(config.steps);
+  if (contextErrors.length === 0) {
+    console.log(formatRow('Context refs', true, 'All step-output references ordered by dependsOn'));
+  } else {
+    const noun = contextErrors.length === 1 ? 'reference' : 'references';
+    console.log(
+      formatRow('Context refs', false, `${contextErrors.length} invalid/unordered ${noun}`),
+    );
+    for (const error of contextErrors) {
+      console.log(formatContinuation(false, error));
+    }
+    errorCount += contextErrors.length;
+  }
+
   // Check 5: node package availability.
   const availability: Array<{ stepName: string; packageName: string; available: boolean }> = [];
   for (const step of config.steps) {
@@ -134,7 +155,7 @@ async function runTest(workflowFilePath: string): Promise<number> {
     const paddedPkg = entry.packageName.padEnd(maxPkgLen);
     const message = entry.available
       ? `${paddedPkg} (found)`
-      : `${paddedPkg} (not installed — run: pnpm add ${entry.packageName})`;
+      : `${paddedPkg} (not installed — install ${entry.packageName} in the same project as cognipipe)`;
 
     if (index === 0) {
       console.log(formatRow('Node availability', entry.available, message));

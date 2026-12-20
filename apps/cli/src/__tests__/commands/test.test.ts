@@ -90,7 +90,9 @@ steps:
     expect(exitCode).toBe(1);
     expect(output).toContain('@cognipipe/node-totally-fake-xyz');
     expect(output).toContain('not installed');
-    expect(output).toContain('pnpm add @cognipipe/node-totally-fake-xyz');
+    expect(output).toContain(
+      'install @cognipipe/node-totally-fake-xyz in the same project as cognipipe',
+    );
   });
 
   it('exits 1 and names the invalid reference when dependsOn points at a non-existent step', async () => {
@@ -206,5 +208,75 @@ steps:
     expect(exitCode).toBe(1);
     expect(output).toContain('Structure');
     expect(output).toContain('❌');
+  });
+
+  it('exits 1 and flags a step-output reference that is not ordered by dependsOn', async () => {
+    const file = writeWorkflow(
+      'unordered-ref.yaml',
+      `
+name: daily-report
+version: 1.0.0
+steps:
+  - name: fetch-data
+    uses: commander
+    config: {}
+  - name: post-result
+    uses: commander
+    config:
+      body: '{{ steps.fetch-data.output.body }}'
+`,
+    );
+    const { exitCode, output } = await run(file);
+    expect(exitCode).toBe(1);
+    expect(output).toContain('Context refs');
+    expect(output).toContain('reads output of "fetch-data" but does not depend on it');
+  });
+
+  it('passes the Context refs check when the reference is ordered by dependsOn', async () => {
+    const file = writeWorkflow(
+      'ordered-ref.yaml',
+      `
+name: daily-report
+version: 1.0.0
+steps:
+  - name: fetch-data
+    uses: commander
+    config: {}
+  - name: post-result
+    uses: commander
+    dependsOn: [fetch-data]
+    config:
+      body: '{{ steps.fetch-data.output.body }}'
+`,
+    );
+    const { exitCode, output } = await run(file);
+    expect(exitCode).toBe(0);
+    expect(output).toContain('Context refs');
+    expect(output).toContain('✅ All step-output references ordered by dependsOn');
+  });
+
+  it('uses the plural noun when multiple context references are unordered', async () => {
+    const file = writeWorkflow(
+      'two-unordered-refs.yaml',
+      `
+name: daily-report
+version: 1.0.0
+steps:
+  - name: fetch-a
+    uses: commander
+    config: {}
+  - name: fetch-b
+    uses: commander
+    config: {}
+  - name: post-result
+    uses: commander
+    config:
+      one: '{{ steps.fetch-a.output.x }}'
+      two: '{{ steps.fetch-b.output.y }}'
+`,
+    );
+    const { exitCode, output } = await run(file);
+    expect(exitCode).toBe(1);
+    expect(output).toContain('2 invalid/unordered references');
   });
 });

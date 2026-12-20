@@ -146,7 +146,7 @@ This confirms packages were published by the authenticated CI/CD pipeline and ha
 
 | Node         | Package                     | Status                             | Description                                        |
 | ------------ | --------------------------- | ---------------------------------- | -------------------------------------------------- |
-| HTTP Request | `@cognipipe/node-http`      | ✅ Published                       | Generic HTTP calls — GET, POST, PUT, DELETE        |
+| HTTP Request | `@cognipipe/node-http`      | ✅ Published                       | Generic HTTP calls — GET, POST, PUT, DELETE, PATCH |
 | OpenAI       | `@cognipipe/node-openai`    | 🔒 Implemented (not yet published) | ChatCompletion, Embeddings (gpt-4o, gpt-3.5-turbo) |
 | Anthropic    | `@cognipipe/node-anthropic` | 🔒 Implemented (not yet published) | Claude API (claude-sonnet-5, claude-haiku-4-5)     |
 | Slack        | `@cognipipe/node-slack`     | 🔒 Implemented (not yet published) | postMessage, postToThread                          |

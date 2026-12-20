@@ -40,7 +40,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - name: Build all packages
-        run: pnpm turbo build
+        # Docs are verified in CI's read-only build job. Exclude them here so the
+        # Docusaurus dependency tree never executes inside the publishing job
+        # (which holds contents:write + id-token:write), and a docs build failure
+        # cannot block unrelated package releases.
+        run: pnpm turbo build --filter='!@cognipipe/docs'
 
       - name: Create Release PR or Publish
         id: changesets

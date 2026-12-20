@@ -14,7 +14,8 @@
     "@cognipipe/node-openai",
     "@cognipipe/node-slack",
     "@cognipipe/node-discord",
-    "@cognipipe/testing"
+    "@cognipipe/testing",
+    "@cognipipe/docs"
   ],
   "___experimentalUnsafeOptions_WILL_CHANGE_IN_PATCH": {
     "onlyUpdatePeerDependentsWhenOutOfRange": true

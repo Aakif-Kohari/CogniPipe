@@ -208,3 +208,100 @@ export function topologicalSort(
 
   return result.length === steps.length ? result : null;
 }
+
+/** Matches `{{ expression }}` tokens. Same ReDoS-safe shape as core's interpolation engine. */
+const TOKEN_PATTERN = /{{([^{}]+)}}/g;
+
+/**
+ * Recursively collects every string leaf in a config value. Tracks visited
+ * containers so cyclic values cannot overflow the stack — YAML anchors can
+ * produce cycles (js-yaml registers the anchor before composing children) and
+ * the schema's z.unknown() values preserve them. `cognipipe test` must survive
+ * untrusted workflow files.
+ */
+function collectStrings(value: unknown, out: string[], seen = new Set<object>()): void {
+  if (typeof value === 'string') {
+    out.push(value);
+  } else if (value !== null && typeof value === 'object') {
+    if (seen.has(value)) return;
+    seen.add(value);
+    const children = Array.isArray(value) ? value : Object.values(value);
+    for (const child of children) collectStrings(child, out, seen);
+  }
+}
+
+/**
+ * Extracts the step name from a `steps` reference, using the same normalisation
+ * as core's resolveDotPath: `[n]` becomes `.n` and empty segments are dropped,
+ * so `steps..a.output` references step `a` exactly as the engine resolves it.
+ * Returns null for non-steps expressions and for segments that cannot be a
+ * valid step name.
+ */
+function referencedStepName(expression: string): string | null {
+  const segments = expression
+    .trim()
+    .replace(/\[(\d+)\]/g, '.$1')
+    .split('.')
+    .filter(segment => segment.length > 0);
+  if (segments[0] !== 'steps' || segments[1] === undefined) return null;
+  return /^[a-z][a-z0-9_-]*$/.test(segments[1]) ? segments[1] : null;
+}
+
+/**
+ * Validates that every `{{ steps.<name>... }}` reference in a step's config is
+ * ordered by dependsOn: the referenced step must be in the step's transitive
+ * dependency closure. Also flags references to unknown steps and self-references.
+ * Path parsing mirrors the engine's interpolation semantics (empty segments are
+ * dropped, `[n]` becomes `.n`). Only interpolation tokens are checked — bare
+ * path-style config fields are not. Cycle-safe in both the config walk and the
+ * closure walk (dependsOn cycles are reported by detectCycles).
+ */
+export function validateContextReferences(
+  steps: Array<{ name: string; dependsOn?: string[]; config?: Record<string, unknown> }>,
+): string[] {
+  const byName = new Map(steps.map(step => [step.name, step]));
+  const errors: string[] = [];
+
+  for (const step of steps) {
+    const allowed = new Set<string>();
+    const stack = [...(step.dependsOn ?? [])];
+    while (stack.length > 0) {
+      // The while condition guarantees pop() returns a value — same invariant as detectCycles' frame guard.
+      const dep = stack.pop()!;
+      if (allowed.has(dep)) continue;
+      allowed.add(dep);
+      const depStep = byName.get(dep);
+      if (depStep) stack.push(...(depStep.dependsOn ?? []));
+    }
+
+    const strings: string[] = [];
+    collectStrings(step.config ?? {}, strings);
+
+    const reported = new Set<string>();
+    for (const text of strings) {
+      for (const match of text.matchAll(TOKEN_PATTERN)) {
+        // TOKEN_PATTERN's capture group is mandatory, so match[1] is always defined.
+        const ref = referencedStepName(match[1]!);
+        if (ref === null || reported.has(ref)) continue;
+        if (ref === step.name) {
+          reported.add(ref);
+          errors.push(
+            `Step "${step.name}" references its own output, which does not exist until the step completes.`,
+          );
+        } else if (!byName.has(ref)) {
+          reported.add(ref);
+          errors.push(
+            `Step "${step.name}" references "${ref}", which is not a step in this workflow.`,
+          );
+        } else if (!allowed.has(ref)) {
+          reported.add(ref);
+          errors.push(
+            `Step "${step.name}" reads output of "${ref}" but does not depend on it. Add "${ref}" to its dependsOn (directly or via another step).`,
+          );
+        }
+      }
+    }
+  }
+
+  return errors;
+}

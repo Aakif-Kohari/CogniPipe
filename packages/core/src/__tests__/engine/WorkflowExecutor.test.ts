@@ -700,6 +700,8 @@ describe('WorkflowExecutor', () => {
       const message = (thrown as Error).message;
       expect(message).toContain('@cognipipe/node-ghost');
       expect(message).toContain('fetch-data');
+      expect(message).toContain('Install');
+      expect(message).toContain('registry.register');
     });
   });
 
