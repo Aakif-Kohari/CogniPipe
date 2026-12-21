@@ -19,10 +19,11 @@
         "types": "./dist/cjs/index.d.ts",
         "default": "./dist/cjs/index.js"
       }
-    }
+    },
+    "./workflow.schema.json": "./schema/workflow.schema.json"
   },
   "scripts": {
-    "build": "tsc && tsc -p tsconfig.cjs.json && node scripts/postbuild-cjs.js",
+    "build": "tsc && tsc -p tsconfig.cjs.json && node scripts/postbuild-cjs.js && node scripts/generate-workflow-schema.js",
     "test": "cross-env TZ=Australia/Lord_Howe jest --coverage",
     "type-check": "tsc --noEmit",
     "lint": "eslint src/",
@@ -36,7 +37,8 @@
   "devDependencies": {
     "@types/js-yaml": "^4.0.9",
     "cross-env": "^10.1.0",
-    "fast-check": "^4.11.0"
+    "fast-check": "^4.11.0",
+    "prettier": "^3.10.3"
   },
   "license": "MIT",
   "repository": {
@@ -61,6 +63,7 @@
     "provenance": true
   },
   "files": [
-    "dist"
+    "dist",
+    "schema"
   ]
 }

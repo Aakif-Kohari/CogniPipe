@@ -21,17 +21,25 @@ export const RetryConfigSchema = z.object(
       .number({ error: 'Step retry attempts must be a number' })
       .int({ error: 'Step retry attempts must be an integer' })
       .min(1, 'Step retry attempts must be at least 1 and at most 10')
-      .max(10, 'Step retry attempts must be at least 1 and at most 10'),
+      .max(10, 'Step retry attempts must be at least 1 and at most 10')
+      .describe(
+        'Maximum number of retry attempts after the initial failure (minimum 1, maximum 10).',
+      ),
     delayMs: z
       .number({ error: 'Step retry delay must be a number' })
       .int({ error: 'Step retry delay must be an integer' })
-      .min(0, 'Step retry delay must be at least 0'),
+      .min(0, 'Step retry delay must be at least 0')
+      .describe('Delay in milliseconds before each retry (minimum 0).'),
     backoff: z
       .enum(['linear', 'exponential'], 'Step retry backoff mode must be linear or exponential')
-      .optional(),
+      .optional()
+      .describe('Retry back-off strategy. Defaults to a constant delay when omitted.'),
     onUnknownOutcome: z
       .enum(['retry', 'stop'], 'Step retry onUnknownOutcome must be retry or stop')
-      .optional(),
+      .optional()
+      .describe(
+        "What to do when a failed attempt may already have taken effect: 'retry' (the default) retries as usual, 'stop' fails at once so a possibly-completed write is never repeated. Recommended for non-idempotent writes such as messages, comments and POST requests.",
+      ),
   },
   { error: 'Step "retry" must be an object with "attempts" and "delayMs"' },
 );
@@ -52,24 +60,39 @@ export const StepConfigSchema = z.object(
       .regex(
         /^[a-z][a-z0-9-_]*$/,
         'Step name must be lowercase, start with a letter, and contain only letters, numbers, hyphens, or underscores',
+      )
+      .describe(
+        "Unique identifier for this step within the workflow. Later steps use it to read this step's output.",
       ),
     uses: z
       .string({ error: 'Step "uses" must be a package name string, e.g. "@cognipipe/node-http"' })
-      .min(1, 'Step "uses" field must be a non-empty package name, e.g. "@cognipipe/node-http"'),
+      .min(1, 'Step "uses" field must be a non-empty package name, e.g. "@cognipipe/node-http"')
+      .describe(
+        'The fully-qualified node type to execute, e.g. "@cognipipe/node-http". It must be a registered node.',
+      ),
     config: z
       .record(z.string(), z.unknown(), {
         error: 'Step "config" must be an object of key-value pairs',
       })
-      .default({}),
+      .default({})
+      .describe(
+        "Node-specific configuration object passed directly to the node's execute() method.",
+      ),
     dependsOn: z
       .array(z.string({ error: 'Step dependsOn entries must be strings' }), {
         error: 'Step dependsOn must be an array of strings',
       })
-      .optional(),
+      .optional()
+      .describe(
+        'Names of steps that must complete successfully before this step runs. Steps without dependsOn may run in parallel.',
+      ),
     continueOnError: z
       .boolean({ error: 'Step "continueOnError" must be a boolean (true or false)' })
-      .optional(),
-    retry: RetryConfigSchema.optional(),
+      .optional()
+      .describe('When true, the workflow continues even if this step fails. Defaults to false.'),
+    retry: RetryConfigSchema.optional().describe(
+      'Retry policy for this step. When omitted, the step is attempted exactly once with no retries.',
+    ),
   },
   { error: 'Each step must be an object with a "name" and a "uses" field' },
 );
@@ -88,14 +111,22 @@ export const WorkflowConfigSchema = z
     {
       name: z
         .string({ error: 'Workflow "name" must be a string, e.g. "my-workflow"' })
-        .min(1, 'Workflow "name" must be a non-empty string'),
+        .min(1, 'Workflow "name" must be a non-empty string')
+        .describe('Human-readable name of the workflow. Used in logs and error messages.'),
       version: z
         .string({ error: 'Workflow "version" must be a string, e.g. "1.0.0"' })
-        .regex(/^\d+\.\d+\.\d+$/, 'Workflow "version" must follow semver (e.g. "1.0.0")'),
-      description: z.string({ error: 'Workflow "description" must be a string' }).optional(),
+        .regex(/^\d+\.\d+\.\d+$/, 'Workflow "version" must follow semver (e.g. "1.0.0")')
+        .describe('Semantic version of the workflow, in MAJOR.MINOR.PATCH form (e.g. "1.0.0").'),
+      description: z
+        .string({ error: 'Workflow "description" must be a string' })
+        .optional()
+        .describe('Optional description shown in `cognipipe list`.'),
       steps: z
         .array(StepConfigSchema, { error: 'Workflow "steps" must be an array of step objects' })
-        .min(1, 'Workflow must have at least one step'),
+        .min(1, 'Workflow must have at least one step')
+        .describe(
+          'Ordered list of execution steps. Steps may declare dependsOn to express dependencies and enable parallel execution.',
+        ),
     },
     { error: 'A workflow must be an object with "name", "version" and "steps"' },
   )

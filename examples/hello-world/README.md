@@ -17,6 +17,31 @@ The transform step uses `inputPath` rather than a `{{ }}` expression because
 response body — see the
 [node-transform README](../../nodes/node-transform/README.md#why-inputpath--datapath-and-why-path).
 
+## Editor autocomplete
+
+The first lines of `workflow.yaml` carry a schema hint for the YAML language
+server (VS Code's
+[Red Hat YAML extension](https://marketplace.visualstudio.com/items?itemName=redhat.vscode-yaml)
+and other editors that speak it):
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Aakif-Kohari/CogniPipe/main/packages/core/schema/workflow.schema.json
+```
+
+With the extension installed, opening the file gives you autocomplete for workflow
+and step keys, hover documentation for every field, and red squiggles for
+structural mistakes (a missing `version`, an uppercase step name, a
+`retry.attempts` above 10) before you run `cognipipe test`. The schema is generated
+from the same Zod schema the engine validates with, so it cannot drift from runtime
+behavior.
+
+Copy that comment line to the top of your own workflow files. `@cognipipe/core`
+also ships the schema as `@cognipipe/core/workflow.schema.json`, and
+`getWorkflowJsonSchema()` returns it programmatically.
+
+Cross-step rules — unique step names, and every `dependsOn` entry naming an existing
+step — cannot be expressed in JSON Schema, so only `cognipipe test` reports them.
+
 ## How to run
 
 > ⚠️ **This workflow cannot run end-to-end yet because `@cognipipe/node-transform`

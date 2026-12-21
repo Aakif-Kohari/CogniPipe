@@ -8,6 +8,7 @@
  * ```typescript
  * import { CogniPipeError, COGNIPIPE_ERROR_CODES, isCogniPipeError } from '@cognipipe/core';
  * import { WorkflowValidator, WorkflowConfigSchema } from '@cognipipe/core';
+ * import { getWorkflowJsonSchema } from '@cognipipe/core';
  * import { ExecutionContext, resolveTemplate, resolveDotPath } from '@cognipipe/core';
  * import { WorkflowParser, SUPPORTED_EXTENSIONS } from '@cognipipe/core';
  * import { NodeRegistry } from '@cognipipe/core';
@@ -25,6 +26,7 @@
  * - `errors/outcomeUnknown` — {@link isOutcomeUnknown}, {@link OUTCOME_UNKNOWN_CONTEXT_KEY}
  * - `engine/WorkflowValidator` — {@link WorkflowValidator}
  * - `engine/schemas`         — {@link WorkflowConfigSchema}, {@link StepConfigSchema}, {@link RetryConfigSchema}
+ * - `engine/workflowJsonSchema` — {@link getWorkflowJsonSchema}
  * - `engine/WorkflowParser`  — {@link WorkflowParser}, {@link SUPPORTED_EXTENSIONS}, {@link SupportedExtension}
  * - `engine/ExecutionContext` — {@link ExecutionContext}
  * - `engine/interpolation`    — {@link resolveTemplate}, {@link resolveDotPath}
@@ -54,6 +56,7 @@ export {
 } from './errors/outcomeUnknown.js';
 export { WorkflowValidator } from './engine/WorkflowValidator.js';
 export { WorkflowConfigSchema, StepConfigSchema, RetryConfigSchema } from './engine/schemas.js';
+export { getWorkflowJsonSchema } from './engine/workflowJsonSchema.js';
 export { ExecutionContext } from './engine/ExecutionContext.js';
 export { resolveTemplate, resolveDotPath } from './engine/interpolation.js';
 export { WorkflowParser, SUPPORTED_EXTENSIONS } from './engine/WorkflowParser.js';
