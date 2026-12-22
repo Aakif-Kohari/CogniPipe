@@ -1,5 +1,16 @@
 # @cognipipe/core
 
+## 0.8.0
+
+### Minor Changes
+
+- 8e90f28: Ship a JSON Schema for `workflow.yaml`. Editors with a YAML language server (such as VS Code's Red Hat YAML extension) now offer autocomplete, hover documentation and inline validation for workflow files: add `# yaml-language-server: $schema=https://raw.githubusercontent.com/Aakif-Kohari/CogniPipe/main/packages/core/schema/workflow.schema.json` near the top of your `workflow.yaml` (before any content). The schema is generated from the engine's own validation schema, so it follows its structural rules, is published as `@cognipipe/core/workflow.schema.json`, and is available in code through the new `getWorkflowJsonSchema()` export. Rules that span steps (unique step names, `dependsOn` pointing at an existing step) cannot be expressed in JSON Schema, so the editor will not flag them; the engine reports them when you run the workflow or `cognipipe test`. Unknown keys are not flagged either, because the engine ignores them. The hosted schema URL follows `main`; to match an installed release, use the copy published inside `@cognipipe/core`.
+
+### Patch Changes
+
+- Updated dependencies [8e90f28]
+  - @cognipipe/types@0.3.1
+
 ## 0.7.2
 
 ### Patch Changes

@@ -1,5 +1,14 @@
 # cognipipe
 
+## 0.2.2
+
+### Patch Changes
+
+- Updated dependencies [8e90f28]
+- Updated dependencies [8e90f28]
+  - @cognipipe/types@0.3.1
+  - @cognipipe/core@0.8.0
+
 ## 0.2.1
 
 ### Patch Changes
