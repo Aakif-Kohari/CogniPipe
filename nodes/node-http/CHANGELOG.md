@@ -1,5 +1,15 @@
 # @cognipipe/node-http
 
+## 0.2.3
+
+### Patch Changes
+
+- Updated dependencies [8e90f28]
+- Updated dependencies [8e90f28]
+  - @cognipipe/types@0.3.1
+  - @cognipipe/core@0.8.0
+  - @cognipipe/sdk@0.3.3
+
 ## 0.2.2
 
 ### Patch Changes
