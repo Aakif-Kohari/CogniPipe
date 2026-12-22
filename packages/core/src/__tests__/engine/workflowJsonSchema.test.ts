@@ -44,8 +44,7 @@ describe('getWorkflowJsonSchema', () => {
     expect(steps.type).toBe('array');
     expect(steps.minItems).toBe(1);
     expect(stepItem.type).toBe('object');
-    expect(stepItem.required).toEqual(expect.arrayContaining(['name', 'uses']));
-    expect(stepItem.required).not.toContain('config');
+    expect([...(stepItem.required as string[])].sort()).toEqual(['name', 'uses']);
   });
 
   it('carries the validator regex sources for the step name and the workflow version', () => {
@@ -92,6 +91,12 @@ describe('getWorkflowJsonSchema', () => {
           'Run `pnpm --filter @cognipipe/core build`, then `pnpm format`, and commit the updated file.',
       );
     }
+  });
+
+  it('describes behavior the engine actually has (no nonexistent list command, total attempts, continueOnError)', () => {
+    expect(property(schema, 'description').description).not.toContain('cognipipe list');
+    expect(property(retry, 'attempts').description).toContain('including the first attempt');
+    expect(property(stepItem, 'dependsOn').description).toContain('continueOnError: true');
   });
 
   it('is deterministic: two calls return deep-equal schemas', () => {

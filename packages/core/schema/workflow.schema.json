@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "CogniPipe workflow",
-  "description": "A CogniPipe workflow file (workflow.yaml). Cross-step rules — unique step names and dependsOn referencing an existing step — are enforced by `cognipipe test`, not by this schema.",
+  "description": "A CogniPipe workflow file (workflow.yaml). Rules that span steps (unique step names, dependsOn naming an existing step) cannot be expressed here; the engine reports them when the workflow is run or checked with `cognipipe test`. Unknown keys are not flagged: the engine ignores them.",
   "type": "object",
   "properties": {
     "name": {
@@ -15,7 +15,7 @@
       "description": "Semantic version of the workflow, in MAJOR.MINOR.PATCH form (e.g. \"1.0.0\")."
     },
     "description": {
-      "description": "Optional description shown in `cognipipe list`.",
+      "description": "Optional human-readable description of what the workflow does.",
       "type": "string"
     },
     "steps": {
@@ -45,7 +45,7 @@
             "additionalProperties": {}
           },
           "dependsOn": {
-            "description": "Names of steps that must complete successfully before this step runs. Steps without dependsOn may run in parallel.",
+            "description": "Names of steps that must finish before this step runs. The step normally runs only if they succeeded, but a dependency that fails with continueOnError: true also lets it run. Steps without dependsOn may run in parallel.",
             "type": "array",
             "items": {
               "type": "string"
@@ -63,21 +63,21 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 10,
-                "description": "Maximum number of retry attempts after the initial failure (minimum 1, maximum 10)."
+                "description": "Maximum number of times the step is executed, including the first attempt (minimum 1, maximum 10). A value of 1 means no retries."
               },
               "delayMs": {
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 9007199254740991,
-                "description": "Delay in milliseconds before each retry (minimum 0)."
+                "description": "Delay in milliseconds before the first retry (minimum 0). With exponential back-off the delay doubles on each further retry."
               },
               "backoff": {
-                "description": "Retry back-off strategy. Defaults to a constant delay when omitted.",
+                "description": "Retry back-off strategy: 'exponential' doubles the delay after each retry, 'linear' (or omitting it) keeps the delay constant.",
                 "type": "string",
                 "enum": ["linear", "exponential"]
               },
               "onUnknownOutcome": {
-                "description": "What to do when a failed attempt may already have taken effect: 'retry' (the default) retries as usual, 'stop' fails at once so a possibly-completed write is never repeated. Recommended for non-idempotent writes such as messages, comments and POST requests.",
+                "description": "What to do when a failed attempt reports that the write may already have taken effect (a node reports this with context.outcomeUnknown: true): 'retry' (the default) retries as usual, 'stop' ends the retries for this run. It does not undo the write or stop a later run, so check the target before re-running. Recommended for non-idempotent writes such as messages, comments and POST requests.",
                 "type": "string",
                 "enum": ["retry", "stop"]
               }

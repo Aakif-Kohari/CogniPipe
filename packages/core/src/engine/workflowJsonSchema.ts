@@ -14,8 +14,9 @@ import { WorkflowConfigSchema } from './schemas.js';
 /**
  * Returns the JSON Schema (draft-07) describing a CogniPipe workflow file.
  * Generated from WorkflowConfigSchema, so it always matches what WorkflowValidator accepts structurally.
- * Cross-step rules (unique step names, dependsOn must reference an existing step) cannot be expressed
- * in JSON Schema — `cognipipe test` still enforces them.
+ * Rules that span steps (unique step names, dependsOn must reference an existing step) cannot be
+ * expressed in JSON Schema; the engine's validator still enforces them when a workflow is run or
+ * checked with `cognipipe test`. Unknown keys are not flagged: the engine ignores them.
  *
  * @returns A plain, JSON-serializable draft-07 schema object. Calling it twice yields deep-equal results.
  *
@@ -39,7 +40,7 @@ export function getWorkflowJsonSchema(): Record<string, unknown> {
     $schema,
     title: 'CogniPipe workflow',
     description:
-      'A CogniPipe workflow file (workflow.yaml). Cross-step rules — unique step names and dependsOn referencing an existing step — are enforced by `cognipipe test`, not by this schema.',
+      'A CogniPipe workflow file (workflow.yaml). Rules that span steps (unique step names, dependsOn naming an existing step) cannot be expressed here; the engine reports them when the workflow is run or checked with `cognipipe test`. Unknown keys are not flagged: the engine ignores them.',
     ...body,
   };
 }

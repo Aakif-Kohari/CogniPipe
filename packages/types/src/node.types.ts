@@ -10,7 +10,7 @@
  * Metadata about a registered CogniPipe node as stored in the NodeRegistry.
  * Every node package must expose a `NodeDefinition` so the engine can
  * validate `uses` fields in workflow steps and display human-readable information
- * in the `cognipipe list` command.
+ * in CLI output.
  */
 export interface NodeDefinition {
   /**
@@ -24,9 +24,9 @@ export interface NodeDefinition {
    * with the installed SDK version.
    */
   version: string;
-  /** Human-readable name shown in `cognipipe list` and error messages. */
+  /** Human-readable name shown in error messages. */
   displayName: string;
-  /** Optional short description of what the node does, shown in `cognipipe list`. */
+  /** Optional short description of what the node does. */
   description?: string;
 }
 

@@ -122,7 +122,7 @@ export class NodeRegistry {
 
   /**
    * Returns an immutable list of all registered type strings.
-   * Used by the CLI's `cognipipe list` command and for debugging.
+   * Useful for debugging and diagnostics.
    */
   listTypes(): readonly string[] {
     return Object.freeze([...this.#registry.keys()]);

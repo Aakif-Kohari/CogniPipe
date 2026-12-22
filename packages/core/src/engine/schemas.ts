@@ -23,22 +23,26 @@ export const RetryConfigSchema = z.object(
       .min(1, 'Step retry attempts must be at least 1 and at most 10')
       .max(10, 'Step retry attempts must be at least 1 and at most 10')
       .describe(
-        'Maximum number of retry attempts after the initial failure (minimum 1, maximum 10).',
+        'Maximum number of times the step is executed, including the first attempt (minimum 1, maximum 10). A value of 1 means no retries.',
       ),
     delayMs: z
       .number({ error: 'Step retry delay must be a number' })
       .int({ error: 'Step retry delay must be an integer' })
       .min(0, 'Step retry delay must be at least 0')
-      .describe('Delay in milliseconds before each retry (minimum 0).'),
+      .describe(
+        'Delay in milliseconds before the first retry (minimum 0). With exponential back-off the delay doubles on each further retry.',
+      ),
     backoff: z
       .enum(['linear', 'exponential'], 'Step retry backoff mode must be linear or exponential')
       .optional()
-      .describe('Retry back-off strategy. Defaults to a constant delay when omitted.'),
+      .describe(
+        "Retry back-off strategy: 'exponential' doubles the delay after each retry, 'linear' (or omitting it) keeps the delay constant.",
+      ),
     onUnknownOutcome: z
       .enum(['retry', 'stop'], 'Step retry onUnknownOutcome must be retry or stop')
       .optional()
       .describe(
-        "What to do when a failed attempt may already have taken effect: 'retry' (the default) retries as usual, 'stop' fails at once so a possibly-completed write is never repeated. Recommended for non-idempotent writes such as messages, comments and POST requests.",
+        "What to do when a failed attempt reports that the write may already have taken effect (a node reports this with context.outcomeUnknown: true): 'retry' (the default) retries as usual, 'stop' ends the retries for this run. It does not undo the write or stop a later run, so check the target before re-running. Recommended for non-idempotent writes such as messages, comments and POST requests.",
       ),
   },
   { error: 'Step "retry" must be an object with "attempts" and "delayMs"' },
@@ -84,7 +88,7 @@ export const StepConfigSchema = z.object(
       })
       .optional()
       .describe(
-        'Names of steps that must complete successfully before this step runs. Steps without dependsOn may run in parallel.',
+        'Names of steps that must finish before this step runs. The step normally runs only if they succeeded, but a dependency that fails with continueOnError: true also lets it run. Steps without dependsOn may run in parallel.',
       ),
     continueOnError: z
       .boolean({ error: 'Step "continueOnError" must be a boolean (true or false)' })
@@ -120,7 +124,7 @@ export const WorkflowConfigSchema = z
       description: z
         .string({ error: 'Workflow "description" must be a string' })
         .optional()
-        .describe('Optional description shown in `cognipipe list`.'),
+        .describe('Optional human-readable description of what the workflow does.'),
       steps: z
         .array(StepConfigSchema, { error: 'Workflow "steps" must be an array of step objects' })
         .min(1, 'Workflow must have at least one step')

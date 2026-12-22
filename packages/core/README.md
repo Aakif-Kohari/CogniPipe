@@ -52,7 +52,8 @@ steps:
 - Cycles in `dependsOn` are rejected up front (`CIRCULAR_DEPENDENCY`).
 - Steps run as a DAG: a step with no unmet `dependsOn` starts immediately, **concurrently** with other ready steps. A step that reads another step's output with `{{ steps.<name>.output.<path> }}` must list that step in `dependsOn`.
 - `continueOnError: true` records the failure in `stepErrors` and keeps going. Other failures throw `STEP_EXECUTION_FAILED`.
-- `retry: { attempts, delayMs, backoff }` retries a step's `execute()` (`linear` or `exponential` backoff).
+- `retry: { attempts, delayMs, backoff }` runs a step's `execute()` up to `attempts` times in total, including the first (`linear` keeps the delay constant, `exponential` doubles it).
+- `getWorkflowJsonSchema()` returns the JSON Schema for `workflow.yaml`, also published as `@cognipipe/core/workflow.schema.json`, for editor autocomplete via the YAML language server.
 - `{{ ... }}` expressions in a step's `config` are resolved before the node runs. Objects and arrays are inserted as JSON.
 
 ## API
