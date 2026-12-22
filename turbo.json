@@ -4,7 +4,7 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", ".tsbuildinfo"]
+      "outputs": ["dist/**", ".tsbuildinfo", "schema/**"]
     },
     "test": {
       "dependsOn": ["^build"],
