@@ -42,7 +42,7 @@ export interface WorkflowConfig {
    * with the installed engine version.
    */
   version: string;
-  /** Optional description shown in `cognipipe list`. */
+  /** Optional human-readable description of what the workflow does. */
   description?: string;
   /**
    * Ordered list of execution steps. Steps may declare `dependsOn` to
@@ -85,7 +85,8 @@ export interface StepConfig {
   /** Node-specific configuration object passed directly to the node's `execute()` method. */
   config: Record<string, unknown>;
   /**
-   * Optional list of step names that must complete successfully before this step runs.
+   * Optional list of step names that must finish before this step runs. The step normally runs
+   * only if they succeeded, but a dependency that fails with `continueOnError: true` also lets it run.
    * Steps without `dependsOn` (or with no blocking predecessors) may run in parallel.
    */
   dependsOn?: string[];
@@ -111,28 +112,29 @@ export interface StepConfig {
  */
 export interface RetryConfig {
   /**
-   * Maximum number of retry attempts after the initial failure.
-   * Minimum 1, maximum 10.
+   * Maximum number of times the step is executed, including the first attempt.
+   * Minimum 1, maximum 10. A value of 1 means no retries.
    */
   attempts: number;
 
   /**
-   * Delay in milliseconds before each retry.
-   * Minimum 0.
+   * Delay in milliseconds before the first retry. Minimum 0.
+   * With exponential back-off the delay doubles on each further retry.
    */
   delayMs: number;
 
   /**
-   * Retry back-off strategy.
-   * Defaults to a constant delay when omitted.
+   * Retry back-off strategy: `'exponential'` doubles the delay after each retry; `'linear'`
+   * (or omitting it) keeps the delay constant.
    */
   backoff?: 'linear' | 'exponential';
 
   /**
    * What to do when a failed attempt reports `context.outcomeUnknown === true`: the write may
-   * already have taken effect. `'retry'` (the default) retries as usual; `'stop'` fails at once so
-   * a possibly-completed write is never repeated. Recommended for non-idempotent writes such as
-   * messages, comments and POST requests.
+   * already have taken effect. `'retry'` (the default) retries as usual; `'stop'` ends the retries
+   * for this run. It does not undo the write or stop a later run, so check the target before
+   * re-running. Recommended for non-idempotent writes such as messages, comments and POST
+   * requests.
    */
   onUnknownOutcome?: 'retry' | 'stop';
 }

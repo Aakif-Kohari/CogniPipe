@@ -17,6 +17,41 @@ The transform step uses `inputPath` rather than a `{{ }}` expression because
 response body — see the
 [node-transform README](../../nodes/node-transform/README.md#why-inputpath--datapath-and-why-path).
 
+## Editor autocomplete
+
+The first lines of `workflow.yaml` carry a schema hint for the YAML language
+server (VS Code's
+[Red Hat YAML extension](https://marketplace.visualstudio.com/items?itemName=redhat.vscode-yaml)
+and other editors that speak it):
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Aakif-Kohari/CogniPipe/main/packages/core/schema/workflow.schema.json
+```
+
+With the extension installed, opening the file gives you autocomplete for workflow
+and step keys, hover documentation for every field, and red squiggles for
+structural mistakes (a missing `version`, an uppercase step name, a
+`retry.attempts` above 10) before you run `cognipipe test`. The schema is generated
+from the same Zod schema the engine validates with, and a test fails if the committed
+file ever differs from it, so its structural rules follow the engine's.
+
+Copy that comment line to the top of your own workflow files. `@cognipipe/core`
+also ships the schema as `@cognipipe/core/workflow.schema.json`, and
+`getWorkflowJsonSchema()` returns it programmatically.
+
+Some things the editor will not flag:
+
+- Rules that span steps, such as unique step names and every `dependsOn` entry naming an
+  existing step. They cannot be expressed in JSON Schema; the engine reports them when you
+  run the workflow or `cognipipe test`.
+- Unknown keys (for example a misspelled `continueOnerror`), because the engine ignores
+  them.
+
+The schema URL above follows `main`. To match the `@cognipipe/core` version you have
+installed, point the comment at the copy shipped in the package instead, for example
+`https://unpkg.com/@cognipipe/core@<version>/schema/workflow.schema.json`, using a
+version that includes it.
+
 ## How to run
 
 > ⚠️ **This workflow cannot run end-to-end yet because `@cognipipe/node-transform`

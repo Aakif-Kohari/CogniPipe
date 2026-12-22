@@ -1,4 +1,5 @@
 # examples/hello-world/workflow.yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Aakif-Kohari/CogniPipe/main/packages/core/schema/workflow.schema.json
 
 name: hello-world
 version: '1.0.0'

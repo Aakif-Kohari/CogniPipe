@@ -153,6 +153,16 @@ jobs:
             echo "⏭️  No source files found yet — skipping build"
           fi
 
+      - name: Verify the committed workflow JSON Schema is up to date
+        run: |
+          # The core build regenerates packages/core/schema/workflow.schema.json from the
+          # Zod schema. A diff means the committed file (which editors load from GitHub) is stale.
+          git ls-files --error-unmatch packages/core/schema/workflow.schema.json
+          if ! git diff --exit-code -- packages/core/schema; then
+            echo "::error::packages/core/schema/workflow.schema.json is stale. Run 'pnpm --filter @cognipipe/core build' and commit the result."
+            exit 1
+          fi
+
       - name: Verify build artifacts
         run: |
           if find packages nodes -name "dist" -type d \

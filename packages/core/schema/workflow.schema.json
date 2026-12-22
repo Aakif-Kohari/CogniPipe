@@ -1,0 +1,94 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CogniPipe workflow",
+  "description": "A CogniPipe workflow file (workflow.yaml). Rules that span steps (unique step names, dependsOn naming an existing step) cannot be expressed here; the engine reports them when the workflow is run or checked with `cognipipe test`. Unknown keys are not flagged: the engine ignores them.",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Human-readable name of the workflow. Used in logs and error messages."
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "Semantic version of the workflow, in MAJOR.MINOR.PATCH form (e.g. \"1.0.0\")."
+    },
+    "description": {
+      "description": "Optional human-readable description of what the workflow does.",
+      "type": "string"
+    },
+    "steps": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9-_]*$",
+            "description": "Unique identifier for this step within the workflow. Later steps use it to read this step's output."
+          },
+          "uses": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The fully-qualified node type to execute, e.g. \"@cognipipe/node-http\". It must be a registered node."
+          },
+          "config": {
+            "default": {},
+            "description": "Node-specific configuration object passed directly to the node's execute() method.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "dependsOn": {
+            "description": "Names of steps that must finish before this step runs. The step normally runs only if they succeeded, but a dependency that fails with continueOnError: true also lets it run. Steps without dependsOn may run in parallel.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "continueOnError": {
+            "description": "When true, the workflow continues even if this step fails. Defaults to false.",
+            "type": "boolean"
+          },
+          "retry": {
+            "description": "Retry policy for this step. When omitted, the step is attempted exactly once with no retries.",
+            "type": "object",
+            "properties": {
+              "attempts": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10,
+                "description": "Maximum number of times the step is executed, including the first attempt (minimum 1, maximum 10). A value of 1 means no retries."
+              },
+              "delayMs": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Delay in milliseconds before the first retry (minimum 0). With exponential back-off the delay doubles on each further retry."
+              },
+              "backoff": {
+                "description": "Retry back-off strategy: 'exponential' doubles the delay after each retry, 'linear' (or omitting it) keeps the delay constant.",
+                "type": "string",
+                "enum": ["linear", "exponential"]
+              },
+              "onUnknownOutcome": {
+                "description": "What to do when a failed attempt reports that the write may already have taken effect (a node reports this with context.outcomeUnknown: true): 'retry' (the default) retries as usual, 'stop' ends the retries for this run. It does not undo the write or stop a later run, so check the target before re-running. Recommended for non-idempotent writes such as messages, comments and POST requests.",
+                "type": "string",
+                "enum": ["retry", "stop"]
+              }
+            },
+            "required": ["attempts", "delayMs"]
+          }
+        },
+        "required": ["name", "uses"]
+      },
+      "description": "Ordered list of execution steps. Steps may declare dependsOn to express dependencies and enable parallel execution."
+    }
+  },
+  "required": ["name", "version", "steps"]
+}
