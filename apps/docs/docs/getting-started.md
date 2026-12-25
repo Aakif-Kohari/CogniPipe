@@ -224,7 +224,7 @@ Add an `outputs` block to the end of the workflow to name what a run returns:
 ```yaml
 outputs:
   fact:
-    from: steps.fetch-fact.output.body.data
+    from: steps.fetch-fact.output.body.fact
     default: 'unknown'
 ```
 

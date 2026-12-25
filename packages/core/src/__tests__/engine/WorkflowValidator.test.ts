@@ -962,3 +962,15 @@ describe('WorkflowValidator outputs hardening', () => {
     expect(() => validator.validate({ ...validWorkflow, steps })).toThrow('[redacted]');
   });
 });
+
+describe('WorkflowValidator output step roots', () => {
+  const withFrom = (from: string) => ({ ...validWorkflow, outputs: { x: { from } } });
+
+  it.each(['steps[0].output', 'steps[fetch-data]', 'steps]a'])('rejects %j', from => {
+    expect(() => validator.validate(withFrom(from))).toThrow('not with a bracket');
+  });
+
+  it.each(['steps', 'steps.fetch-data.output.items[0]', 'stepsCount[0]'])('accepts %j', from => {
+    expect(() => validator.validate(withFrom(from))).not.toThrow();
+  });
+});

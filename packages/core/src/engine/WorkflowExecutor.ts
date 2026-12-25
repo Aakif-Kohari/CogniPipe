@@ -262,7 +262,7 @@ function resolveOutputs(
     throw new CogniPipeError(
       `Workflow output "${outputName}" could not be resolved: "${from}" is missing or null. ` +
         `Check the path, and whether a continueOnError step it reads from failed. ` +
-        `Add a "default" to the output if a missing value is acceptable.`,
+        `Add a "default" to the output if a missing value is acceptable. (run ${run.runId})`,
       {
         code: COGNIPIPE_ERROR_CODES.WORKFLOW_OUTPUT_FAILED,
         context: {

@@ -158,7 +158,7 @@ export const WorkflowOutputSchema = z.object(
  * via `.superRefine()`:
  * - Step names must be unique within the workflow.
  * - Any step listed in `dependsOn` must be defined somewhere in the workflow steps.
- * - Any output whose `from` starts with `steps.` must name a defined step.
+ * - Any output whose `from` has the root `steps` must name a defined step as `steps.<name>`.
  */
 export const WorkflowConfigSchema = z
   .object(
@@ -233,7 +233,17 @@ export const WorkflowConfigSchema = z
       });
     });
     Object.entries(workflow.outputs ?? {}).forEach(([outputName, output]) => {
+      // Same separators as the resolver, so "steps[0]" is also recognised as reading "steps".
+      const [root] = output.from.split(/[.[\]]/, 1);
+      if (root !== 'steps' || output.from === 'steps') {
+        return;
+      }
       if (!output.from.startsWith('steps.')) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['outputs', outputName, 'from'],
+          message: `Output "${excerpt(outputName)}" must name a step as "steps.<step-name>", not with a bracket after "steps"`,
+        });
         return;
       }
       // The step name is the segment after "steps.", using the interpolation separators.

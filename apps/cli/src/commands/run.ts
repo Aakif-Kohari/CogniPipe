@@ -6,7 +6,8 @@
  * Chains WorkflowParser → WorkflowValidator → node discovery → WorkflowExecutor.
  */
 import { randomUUID } from 'node:crypto';
-import { mkdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { mkdir, open, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { Command } from 'commander';
 import {
@@ -71,30 +72,69 @@ async function discoverAndRegisterNodes(uses: string[], registry: NodeRegistry):
 }
 
 /**
+ * Follows a symlink whose final target does not exist yet, which `realpath()` cannot resolve.
+ *
+ * @throws {Error} If the links form a loop.
+ */
+async function followDanglingLink(filePath: string): Promise<string> {
+  let current = filePath;
+  // 40 is the Linux limit on nested links.
+  for (let depth = 0; depth < 40; depth += 1) {
+    const link = await readlink(current).catch(() => undefined);
+    if (link === undefined) {
+      return current;
+    }
+    const parent = await realpath(dirname(current));
+    current = resolve(parent, link);
+  }
+  throw new Error('Too many symbolic links');
+}
+
+/**
+ * Writes to a pipe or device without creating or truncating anything.
+ *
+ * @throws {Error} If the target became a regular file after it was checked.
+ */
+async function writeStream(filePath: string, contents: string): Promise<void> {
+  const handle = await open(filePath, constants.O_WRONLY);
+  try {
+    if ((await handle.stat()).isFile()) {
+      throw new Error('The output target changed while it was being written');
+    }
+    await handle.writeFile(contents, 'utf8');
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
  * Writes `contents` to `filePath`, creating parent directories and replacing any existing file.
  *
  * A regular file is written to a temporary file first and then renamed over the target, so a
- * failed or interrupted write keeps the previous file. The result is readable by its owner only
- * (mode 0600), because outputs can hold sensitive data. A symlink is followed. Targets that are
- * not regular files, such as `/dev/stdout` or a named pipe, are written to directly.
+ * failed or interrupted write keeps the previous file. This needs write access to the target's
+ * directory. On Linux and macOS the result is readable by its owner only (mode 0600), because
+ * outputs can hold sensitive data. A symlink is followed, even if its target does not exist yet.
+ * Targets that are not regular files, such as `/dev/stdout` or a named pipe, are written directly.
  *
  * @throws The underlying filesystem error if a directory or the file cannot be written.
  */
 async function writeOutputFile(filePath: string, contents: string): Promise<void> {
   await mkdir(dirname(filePath), { recursive: true });
-  const target = await realpath(filePath).catch(() => filePath);
-  const existing = await stat(target).catch(() => undefined);
+  const existing = await stat(filePath).catch(() => undefined);
   if (existing !== undefined && !existing.isFile()) {
-    await writeFile(target, contents, 'utf8');
+    await writeStream(filePath, contents);
     return;
   }
 
+  const target =
+    existing === undefined ? await followDanglingLink(filePath) : await realpath(filePath);
   const temporary = join(dirname(target), `.cognipipe-${randomUUID()}.tmp`);
   try {
     await writeFile(temporary, contents, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
     await rename(temporary, target);
   } catch (err) {
-    await rm(temporary, { force: true });
+    // Cleanup is best-effort, so that it never replaces the original error.
+    await rm(temporary, { force: true }).catch(() => undefined);
     throw err;
   }
 }

@@ -71,7 +71,7 @@ outputs:
     default: 'unknown' # used when the path is missing or null
 ```
 
-`cognipipe run` prints them under `Outputs:`. Everything declared there goes to your terminal or CI log, so do not declare secrets. `--output-file` also writes them to a file that only its owner can read. It fails, and keeps any previous file, if a value cannot be written as JSON without losing data.
+`cognipipe run` prints them under `Outputs:`. Everything declared there goes to your terminal or CI log, so do not declare secrets. `--output-file` also writes them to a file, which only its owner can read on Linux and macOS (Windows applies the folder's permissions). It needs write access to the file's folder. It fails, and keeps any previous file, if a value cannot be written as JSON without losing data.
 
 ## Nodes
 

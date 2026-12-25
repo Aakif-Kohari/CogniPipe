@@ -5,12 +5,19 @@
  */
 import { inspect } from 'node:util';
 
+/** True for `{}` literals and `Object.create(null)` objects, from any realm. */
+function isPlainObject(value: object): boolean {
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === null || Object.getPrototypeOf(proto) === null;
+}
+
 /**
  * Encodes `value` as indented JSON, refusing to change or drop data silently.
  * An `undefined` object property is omitted, as with `JSON.stringify`.
  *
  * @throws {TypeError} If the value holds a BigInt, a circular reference, a non-finite number,
- *   an invalid Date, a function, a symbol, a Map, a Set or an `undefined` array entry.
+ *   an invalid Date, a function, a symbol, an `undefined` array entry, or any object that is not
+ *   an array or a plain object after `toJSON()` (such as a Map, RegExp, Error or class instance).
  */
 export function toStrictJson(value: unknown): string {
   return JSON.stringify(
@@ -23,8 +30,10 @@ export function toStrictJson(value: unknown): string {
         (typeof encoded === 'number' && !Number.isFinite(encoded)) ||
         (encoded === undefined && (original !== undefined || Array.isArray(this))) ||
         (encoded === null && original !== null) ||
-        encoded instanceof Map ||
-        encoded instanceof Set;
+        (typeof encoded === 'object' &&
+          encoded !== null &&
+          !Array.isArray(encoded) &&
+          !isPlainObject(encoded));
       if (lossy) {
         throw new TypeError('The value cannot be represented as JSON without losing data');
       }

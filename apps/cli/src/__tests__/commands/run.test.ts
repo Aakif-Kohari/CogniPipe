@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -404,6 +404,9 @@ describe('cognipipe run outputs', () => {
   });
 });
 
+// POSIX permission bits, symlinks and /dev/null are not available in the same form on Windows.
+const itPosix = process.platform === 'win32' ? it.skip : it;
+
 describe('cognipipe run outputs that JSON cannot hold', () => {
   const circular: Record<string, unknown> = {};
   circular['self'] = circular;
@@ -426,6 +429,10 @@ describe('cognipipe run outputs that JSON cannot hold', () => {
     ['an invalid Date', new Date('nope')],
     ['a Map', new Map([['a', 1]])],
     ['a Set', new Set([1])],
+    ['a RegExp', /a/],
+    ['an Error', new Error('details')],
+    ['a boxed number', new Number(Infinity)],
+    ['a class instance', new (class Result {})()],
     ['a function', () => 1],
     ['a symbol', Symbol('s')],
     ['an array hole', [undefined]],
@@ -447,7 +454,7 @@ describe('cognipipe run outputs that JSON cannot hold', () => {
     expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ v: { a: 1 } });
   });
 
-  it('writes an owner-only file through a symlink and leaves no temporary file', async () => {
+  itPosix('writes an owner-only file through a symlink and leaves no temporary file', async () => {
     mockRun.mockResolvedValue(makeExecutionResult({ outputs: { a: 1 } }));
     const target = join(dir, 'target.json');
     const link = join(dir, 'link.json');
@@ -461,7 +468,7 @@ describe('cognipipe run outputs that JSON cannot hold', () => {
     await expect(readdir(dir)).resolves.toEqual(['link.json', 'target.json']);
   });
 
-  it('writes directly to a target that is not a regular file', async () => {
+  itPosix('writes directly to a target that is not a regular file', async () => {
     mockRun.mockResolvedValue(makeExecutionResult({ outputs: { a: 1 } }));
 
     await expect(run(['workflow.yaml', '--output-file', '/dev/null'])).resolves.toBe(0);
@@ -489,5 +496,38 @@ describe('cognipipe run output file cleanup', () => {
     await expect(readdir(dir)).resolves.toEqual([]);
 
     await rm(dir, { recursive: true, force: true });
+  });
+});
+
+describe('cognipipe run output file links', () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'cognipipe-link-'));
+    mockParseFile.mockResolvedValue({});
+    mockValidate.mockReturnValue(makeConfig());
+    mockRun.mockResolvedValue(makeExecutionResult({ outputs: { a: 1 } }));
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  itPosix('creates the missing target of a chain of symlinks and keeps the links', async () => {
+    await symlink('middle.json', join(dir, 'link.json'));
+    await symlink('target.json', join(dir, 'middle.json'));
+
+    await expect(run(['workflow.yaml', '--output-file', join(dir, 'link.json')])).resolves.toBe(0);
+
+    expect((await lstat(join(dir, 'link.json'))).isSymbolicLink()).toBe(true);
+    expect((await lstat(join(dir, 'middle.json'))).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(await readFile(join(dir, 'target.json'), 'utf8'))).toEqual({ a: 1 });
+  });
+
+  itPosix('exits 1 on a symlink loop', async () => {
+    await symlink('b.json', join(dir, 'a.json'));
+    await symlink('a.json', join(dir, 'b.json'));
+
+    await expect(run(['workflow.yaml', '--output-file', join(dir, 'a.json')])).resolves.toBe(1);
   });
 });
