@@ -102,6 +102,42 @@ export const StepConfigSchema = z.object(
 );
 
 /**
+ * Zod schema for WorkflowOutputConfig, one entry of the `outputs` block.
+ * Mirrors the WorkflowOutputConfig interface in @cognipipe/types.
+ *
+ * @example
+ * ```typescript
+ * WorkflowOutputSchema.parse({ from: 'steps.fetch-story.output.body.url', default: 'unknown' });
+ * ```
+ */
+export const WorkflowOutputSchema = z.object(
+  {
+    from: z
+      .string({
+        error: 'Output "from" must be a context path string, e.g. "steps.fetch-data.output"',
+      })
+      .min(1, 'Output "from" must be a non-empty context path, e.g. "steps.fetch-data.output"')
+      .describe(
+        'Context path to read, e.g. "steps.write-blurb.output.content". The root may be steps, trigger or any seeded key. This is a plain path, not a {{ }} template.',
+      ),
+    default: z
+      .unknown()
+      .optional()
+      .describe(
+        'Value used when the path resolves to nothing (undefined or null). Any JSON value. Omit it to make an unresolved output fail the run.',
+      ),
+    description: z
+      .string({ error: 'Output "description" must be a string' })
+      .optional()
+      .describe('Human-readable description of this output.'),
+  },
+  { error: 'Each output must be an object with a "from" path' },
+);
+
+/** Allowed output names: a letter or underscore, then letters, digits, underscores or hyphens. */
+const OUTPUT_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+
+/**
  * Zod schema for WorkflowConfig.
  * The top-level schema used by WorkflowValidator to validate raw parsed YAML.
  *
@@ -109,6 +145,7 @@ export const StepConfigSchema = z.object(
  * via `.superRefine()`:
  * - Step names must be unique within the workflow.
  * - Any step listed in `dependsOn` must be defined somewhere in the workflow steps.
+ * - Any output whose `from` starts with `steps.` must name a defined step.
  */
 export const WorkflowConfigSchema = z
   .object(
@@ -130,6 +167,17 @@ export const WorkflowConfigSchema = z
         .min(1, 'Workflow must have at least one step')
         .describe(
           'Ordered list of execution steps. Steps may declare dependsOn to express dependencies and enable parallel execution.',
+        ),
+      outputs: z
+        .record(z.string().regex(OUTPUT_NAME_PATTERN), WorkflowOutputSchema, {
+          error: issue =>
+            issue.code === 'invalid_key'
+              ? 'Output names must start with a letter or underscore, and contain only letters, numbers, hyphens, or underscores'
+              : 'Workflow "outputs" must be an object that maps output names to { from } entries',
+        })
+        .optional()
+        .describe(
+          'Named results of the run, keyed by output name. Each is read from the finished run and returned to the caller.',
         ),
     },
     { error: 'A workflow must be an object with "name", "version" and "steps"' },
@@ -156,5 +204,19 @@ export const WorkflowConfigSchema = z
           });
         }
       });
+    });
+    Object.entries(workflow.outputs ?? {}).forEach(([outputName, output]) => {
+      if (!output.from.startsWith('steps.')) {
+        return;
+      }
+      // The step name is the segment after "steps.", using the interpolation separators.
+      const stepName = output.from.slice('steps.'.length).replace(/[.[\]].*$/s, '');
+      if (!names.has(stepName)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['outputs', outputName, 'from'],
+          message: `Output "${excerpt(outputName)}" reads from step "${excerpt(stepName)}" which is not defined in this workflow`,
+        });
+      }
     });
   });

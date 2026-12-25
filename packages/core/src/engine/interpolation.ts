@@ -1,9 +1,9 @@
 /**
  * @module interpolation
  *
- * Pure functions for resolving dot-notation paths and `{{ expression }}`
- * template tokens against an ExecutionContext store. Neither function holds
- * state — both are safe to call concurrently across step executions.
+ * Pure functions for resolving dot-notation paths, context paths and
+ * `{{ expression }}` template tokens against an ExecutionContext store. None of
+ * them holds state, so all are safe to call concurrently across step executions.
  */
 
 import type { IExecutionContext } from '@cognipipe/types';
@@ -76,6 +76,49 @@ export function resolveDotPath(obj: unknown, path: string): unknown {
 }
 
 /**
+ * Splits a context path at its first `.`, `[` or `]` into the root context key
+ * and the remaining path inside that key's value.
+ */
+function splitContextPath(path: string): { rootKey: string; remainderPath: string } {
+  const separatorIndex = path.search(/[.[\]]/);
+  if (separatorIndex === -1) {
+    return { rootKey: path, remainderPath: '' };
+  }
+  return {
+    rootKey: path.slice(0, separatorIndex),
+    remainderPath: path.slice(separatorIndex).replace(/^\./, ''),
+  };
+}
+
+/**
+ * Reads a context path and returns the raw value, without converting it to a string.
+ * Uses the same path grammar as `{{ }}` interpolation: the root context key runs up to the
+ * first `.` or `[`, and the rest is resolved with {@link resolveDotPath}.
+ *
+ * Never throws on a missing path.
+ *
+ * @param ctx  - The ExecutionContext to read from.
+ * @param path - Context path without braces, e.g. `"steps.fetch-issues.output.users[0]"`.
+ * @returns The value at `path`, or `undefined` if the root key is missing or `null`, or if
+ *   any later segment does not exist. A `null` found below the root is returned as `null`.
+ *
+ * @example
+ * ```typescript
+ * // ctx store: { steps: { 'fetch-issues': { output: { count: 42 } } } }
+ * resolveContextPath(ctx, 'steps.fetch-issues.output.count');
+ * // → 42 (a number, not '42')
+ * ```
+ */
+export function resolveContextPath(ctx: IExecutionContext, path: string): unknown {
+  const { rootKey, remainderPath } = splitContextPath(path);
+  const storedValue = ctx.get(rootKey);
+  if (storedValue === undefined || storedValue === null) {
+    return undefined;
+  }
+  return resolveDotPath(storedValue, remainderPath);
+}
+
+/**
  * Replaces all `{{ expression }}` tokens in `template` by resolving each
  * expression against the provided `context`.
  *
@@ -117,12 +160,7 @@ export function resolveTemplate(template: string, context: IExecutionContext): s
       );
     }
 
-    // Split on the first "." only to isolate the root context key.
-    const separatorMatch = expression.match(/[.[\]]/);
-    const separatorIndex = separatorMatch?.index ?? -1;
-    const rootKey = separatorIndex === -1 ? expression : expression.slice(0, separatorIndex);
-    const remainderPath =
-      separatorIndex === -1 ? '' : expression.slice(separatorIndex).replace(/^\./, '');
+    const { rootKey, remainderPath } = splitContextPath(expression);
 
     const storedValue = context.get(rootKey);
 

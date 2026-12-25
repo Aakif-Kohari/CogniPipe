@@ -876,3 +876,46 @@ describe('WorkflowValidator', () => {
     });
   });
 });
+
+describe('WorkflowValidator outputs', () => {
+  const withOutputs = (outputs: unknown) => ({ ...validWorkflow, outputs });
+
+  it('accepts a valid outputs block with a description and a default', () => {
+    const outputs = {
+      summary: { from: 'steps.fetch-data.output.content', description: 'The blurb' },
+      'story-url': { from: 'trigger.url', default: 'unknown' },
+      whole: { from: 'steps.fetch-data[0]' },
+    };
+
+    expect(validator.validate(withOutputs(outputs)).outputs).toEqual(outputs);
+  });
+
+  it.each([0, false, null, { a: 1 }])('keeps a default of %p', value => {
+    const result = validator.validate(withOutputs({ result: { from: 'trigger', default: value } }));
+
+    expect(result.outputs?.['result']?.default).toEqual(value);
+  });
+
+  it.each([
+    [
+      { summary: { from: 'steps.write-blurb.output' } },
+      'outputs.summary.from',
+      'Output "summary" reads from step "write-blurb" which is not defined in this workflow',
+    ],
+    [{ '1bad': { from: 'trigger' } }, 'outputs.1bad', 'Output names must start with'],
+    [{ summary: { from: '' } }, 'outputs.summary.from', 'non-empty context path'],
+    [{ summary: {} }, 'outputs.summary.from', 'must be a context path string'],
+    [[], 'outputs', 'must be an object that maps output names'],
+  ])('rejects %j', (outputs, path, message) => {
+    expect.assertions(4);
+    try {
+      validator.validate(withOutputs(outputs));
+    } catch (err) {
+      expect(isCogniPipeError(err)).toBe(true);
+      const error = err as CogniPipeError;
+      expect(error.code).toBe(COGNIPIPE_ERROR_CODES.WORKFLOW_VALIDATION_ERROR);
+      expect(error.message).toContain(message);
+      expect(error.context?.['path']).toBe(path);
+    }
+  });
+});

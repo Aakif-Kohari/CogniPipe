@@ -1,4 +1,4 @@
-import { resolveDotPath, resolveTemplate } from '../../engine/interpolation';
+import { resolveContextPath, resolveDotPath, resolveTemplate } from '../../engine/interpolation';
 import { ExecutionContext } from '../../engine/ExecutionContext';
 import { CogniPipeError, isCogniPipeError } from '../../errors/CogniPipeError';
 import { COGNIPIPE_ERROR_CODES } from '../../errors/errorCodes';
@@ -270,5 +270,36 @@ describe('resolveTemplate — ReDoS resistance (CodeQL js/polynomial-redos)', ()
     // failed start position fail in O(1).
     expect(result).toBe(malicious);
     expect(elapsed).toBeLessThan(200);
+  });
+});
+
+describe('resolveContextPath', () => {
+  const ctx = new ExecutionContext({
+    steps: { 'fetch-issues': { output: { count: 42, items: ['a', 'b'], none: null } } },
+    empty: null,
+    list: [1, 2],
+  });
+
+  it('returns the raw value under a hyphenated step name', () => {
+    expect(resolveContextPath(ctx, 'steps.fetch-issues.output.count')).toBe(42);
+  });
+
+  it('resolves an array index, also directly after the root key', () => {
+    expect(resolveContextPath(ctx, 'steps.fetch-issues.output.items[0]')).toBe('a');
+    expect(resolveContextPath(ctx, 'list[1]')).toBe(2);
+  });
+
+  it('returns the whole stored value for a bare root key', () => {
+    expect(resolveContextPath(ctx, 'list')).toEqual([1, 2]);
+  });
+
+  it('returns undefined for a missing or null root', () => {
+    expect(resolveContextPath(ctx, 'nope.a')).toBeUndefined();
+    expect(resolveContextPath(ctx, 'empty')).toBeUndefined();
+    expect(resolveContextPath(ctx, 'empty.a')).toBeUndefined();
+  });
+
+  it('returns a null found below the root as null', () => {
+    expect(resolveContextPath(ctx, 'steps.fetch-issues.output.none')).toBeNull();
   });
 });

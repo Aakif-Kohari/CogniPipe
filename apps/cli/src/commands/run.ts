@@ -5,7 +5,8 @@
  * Implements the `cognipipe run <workflow-file>` CLI command.
  * Chains WorkflowParser → WorkflowValidator → node discovery → WorkflowExecutor.
  */
-import { resolve } from 'node:path';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import { Command } from 'commander';
 import {
   WorkflowParser,
@@ -67,6 +68,16 @@ async function discoverAndRegisterNodes(uses: string[], registry: NodeRegistry):
 }
 
 /**
+ * Writes `contents` to `filePath`, creating parent directories and overwriting any existing file.
+ *
+ * @throws The underlying filesystem error if a directory or the file cannot be written.
+ */
+async function writeOutputFile(filePath: string, contents: string): Promise<void> {
+  await mkdir(dirname(filePath), { recursive: true });
+  await writeFile(filePath, contents, 'utf8');
+}
+
+/**
  * Creates and returns the Commander.js `run` subcommand.
  * Registered in src/index.ts via program.addCommand(createRunCommand()).
  */
@@ -75,7 +86,8 @@ export function createRunCommand(): Command {
     .description('Execute a workflow from a YAML or JSON file')
     .argument('<workflow-file>', 'Path to the workflow.yaml or workflow.json file')
     .option('--verbose', 'Print detailed step-level execution output', false)
-    .action(async (workflowFile: string, options: { verbose: boolean }) => {
+    .option('--output-file <path>', 'Also write the workflow outputs to this file as JSON')
+    .action(async (workflowFile: string, options: { verbose: boolean; outputFile?: string }) => {
       const filePath = resolve(process.cwd(), workflowFile);
 
       try {
@@ -120,6 +132,25 @@ export function createRunCommand(): Command {
         }
 
         console.log(`✅ Workflow "${config.name}" completed — ${config.steps.length} step(s).`);
+
+        const outputsJson = JSON.stringify(result.outputs, null, 2);
+        if (Object.keys(result.outputs).length > 0) {
+          console.log('Outputs:');
+          console.log(outputsJson);
+        }
+
+        if (options.outputFile !== undefined) {
+          const outputPath = resolve(process.cwd(), options.outputFile);
+          try {
+            await writeOutputFile(outputPath, `${outputsJson}\n`);
+          } catch (writeErr) {
+            console.error(`❌ Could not write outputs to "${outputPath}": ${String(writeErr)}`);
+            console.error('   The workflow steps already ran; check before running it again.');
+            process.exitCode = 1;
+            return;
+          }
+        }
+
         process.exitCode = 0;
       } catch (err) {
         if (isCogniPipeError(err)) {

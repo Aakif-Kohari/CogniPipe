@@ -88,6 +88,32 @@
         "required": ["name", "uses"]
       },
       "description": "Ordered list of execution steps. Steps may declare dependsOn to express dependencies and enable parallel execution."
+    },
+    "outputs": {
+      "description": "Named results of the run, keyed by output name. Each is read from the finished run and returned to the caller.",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Context path to read, e.g. \"steps.write-blurb.output.content\". The root may be steps, trigger or any seeded key. This is a plain path, not a {{ }} template."
+          },
+          "default": {
+            "description": "Value used when the path resolves to nothing (undefined or null). Any JSON value. Omit it to make an unresolved output fail the run."
+          },
+          "description": {
+            "description": "Human-readable description of this output.",
+            "type": "string"
+          }
+        },
+        "required": ["from"]
+      }
     }
   },
   "required": ["name", "version", "steps"]

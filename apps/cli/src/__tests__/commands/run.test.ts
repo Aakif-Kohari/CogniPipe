@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const mockParseFile = jest.fn();
 const mockValidate = jest.fn();
@@ -56,12 +59,17 @@ function makeConfig(
 }
 
 function makeExecutionResult(
-  overrides: Partial<{ steps: Record<string, unknown>; stepErrors: unknown[] }> = {},
+  overrides: Partial<{
+    steps: Record<string, unknown>;
+    stepErrors: unknown[];
+    outputs: Record<string, unknown>;
+  }> = {},
 ) {
   const steps = overrides.steps ?? {};
   return {
     context: { toJSON: () => ({ steps }) },
     stepErrors: overrides.stepErrors ?? [],
+    outputs: overrides.outputs ?? {},
   };
 }
 
@@ -338,5 +346,60 @@ describe('cognipipe run', () => {
 
     expect(exitCode).toBe(1);
     expect(errorSpy).toHaveBeenCalledWith('   Details:', expect.stringContaining('step-1'));
+  });
+});
+
+describe('cognipipe run outputs', () => {
+  const outputs = { summary: 'hello', count: 3 };
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'cognipipe-run-'));
+    mockParseFile.mockResolvedValue({});
+    mockValidate.mockReturnValue(makeConfig());
+    mockRun.mockResolvedValue(makeExecutionResult({ outputs }));
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('prints the outputs after the completed line', async () => {
+    const exitCode = await run(['workflow.yaml']);
+
+    expect(exitCode).toBe(0);
+    const lines = logSpy.mock.calls.map(call => String(call[0]));
+    const completed = lines.findIndex(line => line.includes('completed'));
+    expect(lines.slice(completed + 1)).toEqual(['Outputs:', JSON.stringify(outputs, null, 2)]);
+  });
+
+  it('prints no Outputs section when there are none', async () => {
+    mockRun.mockResolvedValue(makeExecutionResult());
+
+    await run(['workflow.yaml']);
+
+    expect(logSpy).not.toHaveBeenCalledWith('Outputs:');
+  });
+
+  it('writes pretty JSON to --output-file, creating directories and overwriting', async () => {
+    const file = join(dir, 'nested', 'deep', 'out.json');
+
+    await run(['workflow.yaml', '--output-file', file]);
+    await writeFile(file, 'stale content that is longer than the real outputs, to be replaced');
+    const exitCode = await run(['workflow.yaml', '--output-file', file]);
+
+    expect(exitCode).toBe(0);
+    await expect(readFile(file, 'utf8')).resolves.toBe(`${JSON.stringify(outputs, null, 2)}\n`);
+  });
+
+  it('exits 1 and names the path when --output-file cannot be written', async () => {
+    const blocker = join(dir, 'not-a-directory');
+    await writeFile(blocker, '');
+    const file = join(blocker, 'out.json');
+
+    const exitCode = await run(['workflow.yaml', '--output-file', file]);
+
+    expect(exitCode).toBe(1);
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining(file));
   });
 });
