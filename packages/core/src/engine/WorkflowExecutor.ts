@@ -236,7 +236,8 @@ function toError(value: unknown): Error {
  *
  * @param declared - The workflow's `outputs` block, if any.
  * @param ctx - The ExecutionContext after every step has settled.
- * @param unknownSteps - Steps whose write may have taken effect, reported on failure.
+ * @param run - Reported on failure: the run's id, the steps that failed with
+ *   `continueOnError`, and the steps whose write may have taken effect.
  * @returns The raw output values keyed by name; `{}` when none are declared.
  * @throws {CogniPipeError} WORKFLOW_OUTPUT_FAILED if a path resolves to `undefined` or `null`
  *   and the output has no `default`.
@@ -244,7 +245,7 @@ function toError(value: unknown): Error {
 function resolveOutputs(
   declared: Record<string, WorkflowOutputConfig> | undefined,
   ctx: ExecutionContext,
-  unknownSteps: string[],
+  run: { runId: string; failedSteps: string[]; unknownSteps: string[] },
 ): Record<string, unknown> {
   const entries = Object.entries(declared ?? {}).map(([name, output]): [string, unknown] => {
     const value = resolveContextPath(ctx, output.from);
@@ -267,10 +268,12 @@ function resolveOutputs(
         context: {
           outputName,
           from,
+          runId: run.runId,
+          ...(run.failedSteps.length > 0 && { failedSteps: run.failedSteps }),
           // The rejection replaces stepErrors, so carry uncertain writes over to the caller.
-          ...(unknownSteps.length > 0 && {
+          ...(run.unknownSteps.length > 0 && {
             outcomeUnknown: true,
-            outcomeUnknownSteps: unknownSteps,
+            outcomeUnknownSteps: run.unknownSteps,
           }),
         },
       },
@@ -423,6 +426,22 @@ export class WorkflowExecutor {
    * @throws {CogniPipeError} CIRCULAR_DEPENDENCY if `dependsOn` contains a cycle.
    */
   assertRunnable(config: WorkflowConfig): void {
+    // A default that cannot be copied must fail here, not after the steps have had side effects.
+    for (const [name, output] of Object.entries(config.outputs ?? {})) {
+      try {
+        globalThis.structuredClone(output.default);
+      } catch {
+        const outputName = safeText(name);
+        throw new CogniPipeError(
+          `Workflow output "${outputName}" has a "default" that cannot be copied, such as a function or symbol. Use a plain JSON value.`,
+          {
+            code: COGNIPIPE_ERROR_CODES.WORKFLOW_VALIDATION_ERROR,
+            context: { outputName },
+          },
+        );
+      }
+    }
+
     // Every step's `uses` must be registered BEFORE any step runs: a typo in a
     // later step must not leave earlier steps' side effects partially applied.
     for (const step of config.steps) {
@@ -641,14 +660,17 @@ export class WorkflowExecutor {
       throw fatalError;
     }
 
-    // 5. Resolve the declared outputs from the final context.
-    const outputs = resolveOutputs(config.outputs, ctx, unknownSteps);
-
-    // 6. Return the final context, any accumulated step errors and the outputs.
-    // Sort errors by declaration order to ensure deterministic output regardless
+    // 5. Sort errors by declaration order to ensure deterministic output regardless
     // of which independent continueOnError step finishes first.
     const order = new Map(config.steps.map((s, i) => [s.name, i]));
     stepErrors.sort((a, b) => order.get(a.stepName)! - order.get(b.stepName)!);
+
+    // 6. Resolve the declared outputs from the final context.
+    const outputs = resolveOutputs(config.outputs, ctx, {
+      runId,
+      failedSteps: stepErrors.map(({ stepName }) => safeText(stepName)),
+      unknownSteps,
+    });
 
     return { context: ctx, stepErrors, runId, outputs };
   }

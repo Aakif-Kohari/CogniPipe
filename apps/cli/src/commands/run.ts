@@ -5,8 +5,9 @@
  * Implements the `cognipipe run <workflow-file>` CLI command.
  * Chains WorkflowParser → WorkflowValidator → node discovery → WorkflowExecutor.
  */
-import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { mkdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import { Command } from 'commander';
 import {
   WorkflowParser,
@@ -16,8 +17,10 @@ import {
   isCogniPipeError,
   isOutcomeUnknown,
   excerpt,
+  MAX_ERROR_TEXT_CHARS,
 } from '@cognipipe/core';
 import type { NodeConstructor } from '@cognipipe/core';
+import { formatForConsole, toStrictJson } from '../output/json.js';
 
 /**
  * Dynamically discovers and registers all node packages referenced by the workflow.
@@ -68,13 +71,32 @@ async function discoverAndRegisterNodes(uses: string[], registry: NodeRegistry):
 }
 
 /**
- * Writes `contents` to `filePath`, creating parent directories and overwriting any existing file.
+ * Writes `contents` to `filePath`, creating parent directories and replacing any existing file.
+ *
+ * A regular file is written to a temporary file first and then renamed over the target, so a
+ * failed or interrupted write keeps the previous file. The result is readable by its owner only
+ * (mode 0600), because outputs can hold sensitive data. A symlink is followed. Targets that are
+ * not regular files, such as `/dev/stdout` or a named pipe, are written to directly.
  *
  * @throws The underlying filesystem error if a directory or the file cannot be written.
  */
 async function writeOutputFile(filePath: string, contents: string): Promise<void> {
   await mkdir(dirname(filePath), { recursive: true });
-  await writeFile(filePath, contents, 'utf8');
+  const target = await realpath(filePath).catch(() => filePath);
+  const existing = await stat(target).catch(() => undefined);
+  if (existing !== undefined && !existing.isFile()) {
+    await writeFile(target, contents, 'utf8');
+    return;
+  }
+
+  const temporary = join(dirname(target), `.cognipipe-${randomUUID()}.tmp`);
+  try {
+    await writeFile(temporary, contents, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    await rename(temporary, target);
+  } catch (err) {
+    await rm(temporary, { force: true });
+    throw err;
+  }
 }
 
 /**
@@ -115,7 +137,7 @@ export function createRunCommand(): Command {
             (result.context.toJSON()['steps'] as Record<string, unknown>) ??
             /* istanbul ignore next */ {};
           for (const [name, stepResult] of Object.entries(steps)) {
-            console.log(`✅ ${name}:`, JSON.stringify(stepResult, null, 2));
+            console.log(`✅ ${name}:`, formatForConsole(stepResult));
           }
         }
 
@@ -133,18 +155,19 @@ export function createRunCommand(): Command {
 
         console.log(`✅ Workflow "${config.name}" completed — ${config.steps.length} step(s).`);
 
-        const outputsJson = JSON.stringify(result.outputs, null, 2);
         if (Object.keys(result.outputs).length > 0) {
           console.log('Outputs:');
-          console.log(outputsJson);
+          console.log(formatForConsole(result.outputs));
         }
 
         if (options.outputFile !== undefined) {
           const outputPath = resolve(process.cwd(), options.outputFile);
           try {
-            await writeOutputFile(outputPath, `${outputsJson}\n`);
+            await writeOutputFile(outputPath, `${toStrictJson(result.outputs)}\n`);
           } catch (writeErr) {
-            console.error(`❌ Could not write outputs to "${outputPath}": ${String(writeErr)}`);
+            console.error(
+              `❌ Could not write outputs to "${excerpt(outputPath, MAX_ERROR_TEXT_CHARS)}": ${excerpt(String(writeErr), MAX_ERROR_TEXT_CHARS)}`,
+            );
             console.error('   The workflow steps already ran; check before running it again.');
             process.exitCode = 1;
             return;
@@ -163,7 +186,7 @@ export function createRunCommand(): Command {
             );
           }
           if (err.context) {
-            console.error('   Details:', JSON.stringify(err.context, null, 2));
+            console.error('   Details:', formatForConsole(err.context));
           }
         } else {
           console.error('❌ Unexpected error:', err instanceof Error ? err.message : String(err));

@@ -145,7 +145,11 @@ describe('WorkflowExecutor outputs', () => {
       expect(error.code).toBe(COGNIPIPE_ERROR_CODES.WORKFLOW_OUTPUT_FAILED);
       expect(error.message).toContain('"summary"');
       expect(error.message).toContain('continueOnError');
-      expect(error.context).toEqual({ outputName: 'summary', from: 'steps.a.output.missing' });
+      expect(error.context).toEqual({
+        outputName: 'summary',
+        from: 'steps.a.output.missing',
+        runId: expect.any(String),
+      });
       expect(executed).toHaveBeenCalledTimes(2);
     }
   });
@@ -162,7 +166,11 @@ describe('WorkflowExecutor outputs', () => {
       expect(isCogniPipeError(err)).toBe(true);
       const error = err as CogniPipeError;
       expect(error.code).toBe(COGNIPIPE_ERROR_CODES.WORKFLOW_OUTPUT_FAILED);
-      expect(error.context).toMatchObject({ outcomeUnknown: true, outcomeUnknownSteps: ['a'] });
+      expect(error.context).toMatchObject({
+        failedSteps: ['a'],
+        outcomeUnknown: true,
+        outcomeUnknownSteps: ['a'],
+      });
     }
   });
 
@@ -177,6 +185,21 @@ describe('WorkflowExecutor outputs', () => {
     } catch (err) {
       expect(isCogniPipeError(err)).toBe(true);
       expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED);
+    }
+  });
+});
+
+describe('WorkflowExecutor output defaults', () => {
+  it('rejects a default that cannot be copied before any step runs', async () => {
+    expect.assertions(3);
+    try {
+      await makeExecutor().run(
+        workflow([step('a', 1)], { bad: { from: 'trigger.x', default: () => 1 } }),
+      );
+    } catch (err) {
+      expect(isCogniPipeError(err)).toBe(true);
+      expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.WORKFLOW_VALIDATION_ERROR);
+      expect(executed).not.toHaveBeenCalled();
     }
   });
 });

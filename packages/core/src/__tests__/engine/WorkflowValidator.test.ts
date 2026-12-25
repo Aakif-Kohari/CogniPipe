@@ -919,3 +919,46 @@ describe('WorkflowValidator outputs', () => {
     }
   });
 });
+
+describe('WorkflowValidator outputs hardening', () => {
+  const messageFor = (outputs: unknown): string => {
+    try {
+      validator.validate({ ...validWorkflow, outputs });
+    } catch (err) {
+      return JSON.stringify([(err as CogniPipeError).message, (err as CogniPipeError).context]);
+    }
+    return 'accepted';
+  };
+
+  it('rejects the reserved name __proto__ instead of dropping it', () => {
+    expect(messageFor(JSON.parse('{"__proto__":{"from":"trigger"}}'))).toContain('reserved');
+  });
+
+  it.each(['{{ trigger.a }}', 'trigger.a }}', ' trigger.a', 'trigger.a '])(
+    'rejects the non-plain path %j',
+    from => {
+      expect(messageFor({ x: { from } })).toContain('plain context path');
+    },
+  );
+
+  it.each([
+    { 'https://user:s3cret@host': { from: 'trigger' } },
+    { x: { from: 'steps.https://user:s3cret@host/path' } },
+    { x: { from: 'steps.https://user:s3.cret@host/path' } },
+  ])('never echoes URL credentials from %j', outputs => {
+    const message = messageFor(outputs);
+
+    expect(message).not.toBe('accepted');
+    expect(message).not.toContain('s3');
+  });
+
+  it('bounds a very long output name in the error path', () => {
+    expect(messageFor({ ['x'.repeat(5000)]: {} }).length).toBeLessThan(1000);
+  });
+
+  it('redacts URL credentials in an unknown dependsOn entry', () => {
+    const steps = [{ name: 'a', uses: 'x', dependsOn: ['https://user:s3cret@host'] }];
+
+    expect(() => validator.validate({ ...validWorkflow, steps })).toThrow('[redacted]');
+  });
+});

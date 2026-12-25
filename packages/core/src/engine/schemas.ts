@@ -9,7 +9,19 @@
  */
 
 import { z } from 'zod';
-import { excerpt } from '../errors/redaction.js';
+import { describeReceived, excerpt } from '../errors/redaction.js';
+
+/** Allowed step names: lowercase, starting with a letter. */
+const STEP_NAME_PATTERN = /^[a-z][a-z0-9-_]*$/;
+
+/**
+ * Allowed output names: a letter or underscore, then letters, digits, underscores or hyphens.
+ * `__proto__` is reserved because it cannot be used as an ordinary object key.
+ */
+const OUTPUT_NAME_PATTERN = /^(?!__proto__$)[A-Za-z_][A-Za-z0-9_-]*$/;
+
+/** A plain context path: no surrounding whitespace and no `{{` or `}}`. */
+const CONTEXT_PATH_PATTERN = /^(?![\s\S]*(\{\{|\}\}))\S([\s\S]*\S)?$/;
 
 /**
  * Zod schema for RetryConfig.
@@ -62,7 +74,7 @@ export const StepConfigSchema = z.object(
         'Step name must not be empty. Use lowercase letters, digits, hyphens or underscores, starting with a letter (e.g. "fetch-data")',
       )
       .regex(
-        /^[a-z][a-z0-9-_]*$/,
+        STEP_NAME_PATTERN,
         'Step name must be lowercase, start with a letter, and contain only letters, numbers, hyphens, or underscores',
       )
       .describe(
@@ -117,6 +129,10 @@ export const WorkflowOutputSchema = z.object(
         error: 'Output "from" must be a context path string, e.g. "steps.fetch-data.output"',
       })
       .min(1, 'Output "from" must be a non-empty context path, e.g. "steps.fetch-data.output"')
+      .regex(
+        CONTEXT_PATH_PATTERN,
+        'Output "from" must be a plain context path without {{ }} or surrounding spaces, e.g. "steps.fetch-data.output"',
+      )
       .describe(
         'Context path to read, e.g. "steps.write-blurb.output.content". The root may be steps, trigger or any seeded key. This is a plain path, not a {{ }} template.',
       ),
@@ -133,9 +149,6 @@ export const WorkflowOutputSchema = z.object(
   },
   { error: 'Each output must be an object with a "from" path' },
 );
-
-/** Allowed output names: a letter or underscore, then letters, digits, underscores or hyphens. */
-const OUTPUT_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 
 /**
  * Zod schema for WorkflowConfig.
@@ -169,12 +182,26 @@ export const WorkflowConfigSchema = z
           'Ordered list of execution steps. Steps may declare dependsOn to express dependencies and enable parallel execution.',
         ),
       outputs: z
-        .record(z.string().regex(OUTPUT_NAME_PATTERN), WorkflowOutputSchema, {
-          error: issue =>
-            issue.code === 'invalid_key'
-              ? 'Output names must start with a letter or underscore, and contain only letters, numbers, hyphens, or underscores'
-              : 'Workflow "outputs" must be an object that maps output names to { from } entries',
-        })
+        .preprocess(
+          (value, ctx) => {
+            // z.record() silently skips an own "__proto__" key, so reject it before parsing.
+            if (value !== null && typeof value === 'object' && Object.hasOwn(value, '__proto__')) {
+              ctx.addIssue({
+                code: 'custom',
+                path: ['__proto__'],
+                message: 'Output name "__proto__" is reserved. Rename the output',
+              });
+              return z.NEVER;
+            }
+            return value;
+          },
+          z.record(z.string().regex(OUTPUT_NAME_PATTERN), WorkflowOutputSchema, {
+            error: issue =>
+              issue.code === 'invalid_key'
+                ? 'Output names must start with a letter or underscore, and contain only letters, numbers, hyphens, or underscores'
+                : 'Workflow "outputs" must be an object that maps output names to { from } entries',
+          }),
+        )
         .optional()
         .describe(
           'Named results of the run, keyed by output name. Each is read from the finished run and returned to the caller.',
@@ -200,7 +227,7 @@ export const WorkflowConfigSchema = z
           ctx.addIssue({
             code: 'custom',
             path: ['steps', index, 'dependsOn', depIndex],
-            message: `Step "${excerpt(step.name)}" depends on "${excerpt(dep)}" which is not defined in this workflow. Add a step with that name or fix the dependsOn entry`,
+            message: `Step "${excerpt(step.name)}" depends on "${String(describeReceived(dep))}" which is not defined in this workflow. Add a step with that name or fix the dependsOn entry`,
           });
         }
       });
@@ -212,10 +239,14 @@ export const WorkflowConfigSchema = z
       // The step name is the segment after "steps.", using the interpolation separators.
       const stepName = output.from.slice('steps.'.length).replace(/[.[\]].*$/s, '');
       if (!names.has(stepName)) {
+        // Anything that is not a valid step name may be a URL or a secret, so it is not echoed.
+        const shown = STEP_NAME_PATTERN.test(stepName)
+          ? excerpt(stepName)
+          : '<not a valid step name>';
         ctx.addIssue({
           code: 'custom',
           path: ['outputs', outputName, 'from'],
-          message: `Output "${excerpt(outputName)}" reads from step "${excerpt(stepName)}" which is not defined in this workflow`,
+          message: `Output "${excerpt(outputName)}" reads from step "${shown}" which is not defined in this workflow`,
         });
       }
     });

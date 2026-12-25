@@ -303,3 +303,45 @@ describe('resolveContextPath', () => {
     expect(resolveContextPath(ctx, 'steps.fetch-issues.output.none')).toBeNull();
   });
 });
+
+describe('inherited members', () => {
+  const ctx = new ExecutionContext({ data: { text: 'a', list: [1] } });
+
+  it.each(['data.constructor', 'data.toString', 'data.list.map', 'data.__proto__'])(
+    'treats %s as missing',
+    path => {
+      expect(resolveContextPath(ctx, path)).toBeUndefined();
+      expect(() => resolveTemplate(`{{ ${path} }}`, ctx)).toThrow('could not be resolved');
+    },
+  );
+
+  it('still reads own properties and inherited getters', () => {
+    class Result {
+      get total(): number {
+        return 3;
+      }
+    }
+    const own = new ExecutionContext({ data: { constructor: 'mine' }, result: new Result() });
+
+    expect(resolveContextPath(own, 'data.constructor')).toBe('mine');
+    expect(resolveContextPath(own, 'result.total')).toBe(3);
+    expect(resolveContextPath(ctx, 'data.list.length')).toBe(1);
+  });
+});
+
+describe('interpolation error redaction', () => {
+  it.each([
+    '{{ steps.https://user:s3cret@host }}',
+    '{{ data.https://user:s3cret@host }}',
+    '{{ https://user:s3cret@host }}',
+  ])('never echoes URL credentials from %s', template => {
+    const ctx = new ExecutionContext({ data: {} });
+    expect.assertions(1);
+    try {
+      resolveTemplate(template, ctx);
+    } catch (err) {
+      const error = err as CogniPipeError;
+      expect(JSON.stringify([error.message, error.context])).not.toContain('s3cret');
+    }
+  });
+});

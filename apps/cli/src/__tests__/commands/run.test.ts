@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -401,5 +401,93 @@ describe('cognipipe run outputs', () => {
 
     expect(exitCode).toBe(1);
     expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining(file));
+  });
+});
+
+describe('cognipipe run outputs that JSON cannot hold', () => {
+  const circular: Record<string, unknown> = {};
+  circular['self'] = circular;
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'cognipipe-json-'));
+    mockParseFile.mockResolvedValue({});
+    mockValidate.mockReturnValue(makeConfig());
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['a BigInt', 42n],
+    ['a circular object', circular],
+    ['Infinity', Infinity],
+    ['an invalid Date', new Date('nope')],
+    ['a Map', new Map([['a', 1]])],
+    ['a Set', new Set([1])],
+    ['a function', () => 1],
+    ['a symbol', Symbol('s')],
+    ['an array hole', [undefined]],
+  ])('prints %s, and fails only when a file was requested', async (_label, value) => {
+    mockRun.mockResolvedValue(makeExecutionResult({ outputs: { value } }));
+    const file = join(dir, 'out.json');
+    await writeFile(file, 'previous');
+
+    await expect(run(['workflow.yaml'])).resolves.toBe(0);
+    await expect(run(['workflow.yaml', '--output-file', file])).resolves.toBe(1);
+    await expect(readFile(file, 'utf8')).resolves.toBe('previous');
+  });
+
+  it('omits an undefined property, as JSON does', async () => {
+    mockRun.mockResolvedValue(makeExecutionResult({ outputs: { v: { a: 1, b: undefined } } }));
+    const file = join(dir, 'out.json');
+
+    await expect(run(['workflow.yaml', '--output-file', file])).resolves.toBe(0);
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ v: { a: 1 } });
+  });
+
+  it('writes an owner-only file through a symlink and leaves no temporary file', async () => {
+    mockRun.mockResolvedValue(makeExecutionResult({ outputs: { a: 1 } }));
+    const target = join(dir, 'target.json');
+    const link = join(dir, 'link.json');
+    await writeFile(target, 'old', { mode: 0o644 });
+    await symlink(target, link);
+
+    await expect(run(['workflow.yaml', '--output-file', link])).resolves.toBe(0);
+
+    expect(JSON.parse(await readFile(target, 'utf8'))).toEqual({ a: 1 });
+    expect((await stat(target)).mode & 0o777).toBe(0o600);
+    await expect(readdir(dir)).resolves.toEqual(['link.json', 'target.json']);
+  });
+
+  it('writes directly to a target that is not a regular file', async () => {
+    mockRun.mockResolvedValue(makeExecutionResult({ outputs: { a: 1 } }));
+
+    await expect(run(['workflow.yaml', '--output-file', '/dev/null'])).resolves.toBe(0);
+    expect((await stat('/dev/null')).isCharacterDevice()).toBe(true);
+  });
+
+  it('exits 1 when the target is a directory', async () => {
+    mockRun.mockResolvedValue(makeExecutionResult({ outputs: { a: 1 } }));
+
+    await expect(run(['workflow.yaml', '--output-file', dir])).resolves.toBe(1);
+  });
+});
+
+describe('cognipipe run output file cleanup', () => {
+  it('removes the temporary file when the rename fails', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cognipipe-rename-'));
+    mockParseFile.mockResolvedValue({});
+    mockValidate.mockReturnValue(makeConfig());
+    mockRun.mockResolvedValue(makeExecutionResult({ outputs: { a: 1 } }));
+
+    // A name over the filesystem limit: the temporary file is written, then rename() fails.
+    await expect(run(['workflow.yaml', '--output-file', join(dir, 'x'.repeat(300))])).resolves.toBe(
+      1,
+    );
+    await expect(readdir(dir)).resolves.toEqual([]);
+
+    await rm(dir, { recursive: true, force: true });
   });
 });

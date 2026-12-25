@@ -217,6 +217,21 @@ that the first step fetched.
 A value in `{{ }}` is inserted as plain text and is not escaped. That is why this example sends
 `text/plain`: a quotation mark inside the value would break a JSON body that you built by hand.
 
+## Return results with `outputs`
+
+Add an `outputs` block to the end of the workflow to name what a run returns:
+
+```yaml
+outputs:
+  fact:
+    from: steps.fetch-fact.output.body.data
+    default: 'unknown'
+```
+
+`from` is a plain path, so do not wrap it in `{{ }}`. `default` is used when the path is missing or
+`null`. Without a `default`, a missing value fails the run after all steps have finished.
+`cognipipe run` prints the outputs, and `--output-file result.json` also saves them.
+
 ## Troubleshooting
 
 ### `NODE_NOT_REGISTERED`

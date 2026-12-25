@@ -18,6 +18,7 @@ cognipipe --version
 cognipipe test workflow.yaml            # validate only — never executes a node
 cognipipe run workflow.yaml             # execute the workflow
 cognipipe run workflow.yaml --verbose   # also print each step's result
+cognipipe run workflow.yaml --output-file result.json   # also save the outputs as JSON
 ```
 
 Both commands exit `0` on success and `1` on any error.
@@ -58,6 +59,19 @@ Execution order:
   2. post-fact  (@cognipipe/node-http)
 Result: All checks passed — workflow is ready to run.
 ```
+
+### Outputs
+
+Declare the results of a run by name. They are read after all steps have finished and keep their type.
+
+```yaml
+outputs:
+  fact:
+    from: steps.fetch-fact.output.body.fact # a plain path, not {{ }}
+    default: 'unknown' # used when the path is missing or null
+```
+
+`cognipipe run` prints them under `Outputs:`. Everything declared there goes to your terminal or CI log, so do not declare secrets. `--output-file` also writes them to a file that only its owner can read. It fails, and keeps any previous file, if a value cannot be written as JSON without losing data.
 
 ## Nodes
 
