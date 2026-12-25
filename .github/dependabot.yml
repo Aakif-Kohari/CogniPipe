@@ -17,6 +17,9 @@ updates:
     ignore:
       - dependency-name: 'typescript'
         update-types: ['version-update:semver-major']
+      # fast-check 5 is ESM-only; Jest on Node 22 cannot load it. Revisit when CI moves to Node >=24.9.
+      - dependency-name: 'fast-check'
+        update-types: ['version-update:semver-major']
 
   - package-ecosystem: 'github-actions'
     directory: '/'
