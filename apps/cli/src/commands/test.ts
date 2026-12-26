@@ -155,7 +155,7 @@ async function runTest(workflowFilePath: string): Promise<number> {
     const paddedPkg = entry.packageName.padEnd(maxPkgLen);
     const message = entry.available
       ? `${paddedPkg} (found)`
-      : `${paddedPkg} (not installed — install ${entry.packageName} in the same project as cognipipe)`;
+      : `${paddedPkg} (not installed — install ${installName(entry.packageName)} in the same project as cognipipe)`;
 
     if (index === 0) {
       console.log(formatRow('Node availability', entry.available, message));
@@ -197,6 +197,14 @@ async function runTest(workflowFilePath: string): Promise<number> {
   const noun = errorCount === 1 ? 'error' : 'errors';
   console.log(`Result: ${errorCount} ${noun} — workflow is not ready to run.`);
   return 1;
+}
+
+/** The npm package to install for a `uses` value, which may name a subpath of a package. */
+function installName(uses: string): string {
+  return uses
+    .split('/')
+    .slice(0, uses.startsWith('@') ? 2 : 1)
+    .join('/');
 }
 
 export function createTestCommand(): Command {

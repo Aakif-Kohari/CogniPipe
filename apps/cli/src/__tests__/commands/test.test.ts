@@ -95,6 +95,27 @@ steps:
     );
   });
 
+  it.each([
+    ['@cognipipe/node-absent/extra', '@cognipipe/node-absent'],
+    ['node-absent-unscoped/extra', 'node-absent-unscoped'],
+  ])('tells the user to install the package behind %s', async (uses, packageName) => {
+    const file = writeWorkflow(
+      'missing-subpath.yaml',
+      `
+name: subpath
+version: 1.0.0
+steps:
+  - name: a
+    uses: '${uses}'
+`,
+    );
+
+    const { exitCode, output } = await run(file);
+
+    expect(exitCode).toBe(1);
+    expect(output).toContain(`install ${packageName} in the same project`);
+  });
+
   it('exits 1 and names the invalid reference when dependsOn points at a non-existent step', async () => {
     const file = writeWorkflow(
       'bad-ref.yaml',

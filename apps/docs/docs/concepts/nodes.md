@@ -18,8 +18,9 @@ A node is a TypeScript class that does two things:
   [`@CogniNode({ type, version })`](https://github.com/Aakif-Kohari/CogniPipe/blob/main/packages/sdk/src/decorators/CogniNode.ts)
   decorator, which records that metadata on the class.
 
-`type` is the node's identity. It must equal the npm package name, because a step's `uses` field
-holds that name. `version` is strict semver: three numbers such as `1.0.0`, with no `v` prefix and
+`type` is the node's identity, and a step's `uses` field holds it. For `cognipipe run` to find the
+node, `type` must equal the name the package is imported by, which is normally the npm package
+name. `version` is strict semver: three numbers such as `1.0.0`, with no `v` prefix and
 no pre-release suffix. An empty `type` or a malformed `version` throws `NODE_INSTANTIATION_FAILED`
 as soon as the class is loaded.
 
@@ -52,7 +53,8 @@ class whose `cogniNodeMeta.type` equals the name.
 When that goes wrong, the run stops with `NODE_NOT_REGISTERED`. The usual causes are:
 
 - the package is not installed in the same project as the CLI;
-- the package throws while it is being imported (the CLI does not show that original error);
+- the package cannot be imported, for example because it throws while loading (the CLI prints a
+  `Could not import` warning with the original error);
 - no exported class has a `type` equal to the package name;
 - more than one export matches, such as two classes with the same `type`. The CLI does not guess,
   so it registers none of them. Exporting one class under two names counts as two matches.
@@ -102,8 +104,9 @@ NODE_CONFIG_INVALID: Node config validation failed at "style": style must be for
 context: {"path":"style","received":"loud"}
 ```
 
-Inside a workflow, the engine wraps it: `cognipipe run` reports `STEP_EXECUTION_FAILED`, followed
-by the step name and the message above.
+Inside a workflow, the engine wraps it: `cognipipe run` reports `STEP_EXECUTION_FAILED` with the
+step name and the message text. The original code and `context` are on the error's `cause`, which
+the CLI does not print.
 
 :::note
 
@@ -111,13 +114,18 @@ Never put a secret in `config`. By convention, config holds the **name** of an e
 variable, such as `apiKeyEnv: OPENAI_API_KEY`, `tokenEnv: SLACK_BOT_TOKEN` or
 `webhookUrlEnv: DISCORD_WEBHOOK_URL`, and the node reads the value from `process.env`.
 
+The HTTP node is the exception: it has no option that reads an environment variable. To send a
+token with it, take the value from an earlier step's output, as its
+[README](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-http#readme) shows.
+
 :::
 
 ## Output
 
 `execute()` returns a `NodeOutput`, a plain object whose keys each node defines. The engine stores
 it under `steps.<name>.output`, where later steps read it with `{{ steps.<name>.output.<key> }}`. A
-step that reads another step's output must list that step in `dependsOn`.
+step that reads another step's output must depend on that step, either directly in `dependsOn` or
+through a chain of dependencies.
 
 Interpolation produces text. Numbers, booleans and strings go through `String()`, objects and
 arrays become JSON, and a missing or `null` value is an error. So return the values that people
@@ -142,7 +150,10 @@ Each step gets a fresh node instance. After resolving the config, the engine cal
 2. `execute(config, ctx)`: the only method that is retried, according to the step's `retry:` block.
    Without one there is a single attempt. A thrown `NODE_CONFIG_INVALID` is retried too.
 3. `afterExecute(output, ctx)`, if defined: only after `execute()` succeeds and the output is
-   stored. If it throws, the step fails.
+   stored. If it throws, the step fails, but the output stays stored.
+
+Two things stop retries early: an error whose `context` has `retryable: false`, and
+`onUnknownOutcome: stop` in the step's `retry:` block when a write may already have happened.
 
 `ctx` is the execution context. Nodes mainly use three of its methods:
 
@@ -161,6 +172,11 @@ Throw `CogniPipeError` from `@cognipipe/core` with a code from `COGNIPIPE_ERROR_
 | The config is wrong. Check this before any external call.              | `NODE_CONFIG_INVALID`   |
 | The work failed at run time: a network error, timeout or bad response. | `STEP_EXECUTION_FAILED` |
 
+If a write (such as a POST or a sent message) fails and you cannot know whether it happened, also
+set `[OUTCOME_UNKNOWN_CONTEXT_KEY]: true` in the error's `context`. Both that key and
+`isOutcomeUnknown()` come from `@cognipipe/sdk`. The CLI then warns people to check before running
+the workflow again.
+
 `defineConfig()` already uses the first code. Say in each message what failed and how to fix it,
 because the CLI prints it. When a step fails and `continueOnError` is not set, the engine wraps
 whatever was thrown in `STEP_EXECUTION_FAILED` and keeps the original as `cause`. Before you echo
@@ -178,20 +194,21 @@ not published to npm.
 | [`@cognipipe/node-discord`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-discord#readme)     | Private           | Discord webhook messages and embeds                                      |
 | [`@cognipipe/node-github`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-github#readme)       | Private           | `list-issues`, `get-pr`, `create-comment`, `create-issue`, `close-issue` |
 | [`@cognipipe/node-http`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-http#readme)           | Published (0.2.4) | HTTP requests: GET, POST, PUT, PATCH, DELETE                             |
-| [`@cognipipe/node-openai`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-openai#readme)       | Private           | OpenAI chat completions; also contains an embedding node (see below)     |
+| [`@cognipipe/node-openai`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-openai#readme)       | Private           | OpenAI chat completions and embeddings (see below)                       |
 | [`@cognipipe/node-slack`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-slack#readme)         | Private           | `postMessage`, `postToThread`                                            |
 | [`@cognipipe/node-transform`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-transform#readme) | Private           | `pick`, `parseCsv`, `template`                                           |
 
-The embedding node in `node-openai` has the type `@cognipipe/node-openai-embedding`, which is not a
-package name. `cognipipe run` therefore cannot discover it today; it works only if you register the
-class yourself. Each package README documents its config and output.
+`node-openai` has a second node for embeddings. A step reaches it with
+`uses: '@cognipipe/node-openai/embedding'`. Each package README documents its config and output.
 
 ## Testing a node
 
 [`@cognipipe/testing`](https://github.com/Aakif-Kohari/CogniPipe/blob/main/packages/testing/README.md)
 runs one node without the engine. `NodeTestRunner` calls the same lifecycle methods in the same
-order, makes a single attempt, and reports failures in its result instead of rejecting. The context
-it passes to the node is a `MockContext`, which you can seed with earlier step results. The package
+order, makes a single attempt, and reports node failures in its result instead of rejecting. It
+resolves `{{ }}` in the config, as the engine does. The context it passes to the node is a
+`MockContext`, which you can seed with earlier step results; unlike the engine, it does not add the
+node's own output before `afterExecute()`. The package
 is private to the CogniPipe repository, so add `"@cognipipe/testing": "workspace:*"` to your
 node's `devDependencies`.
 

@@ -110,14 +110,14 @@ interface OpenAiEmbeddingResponse {
  * ```yaml
  * steps:
  *   - name: embed-query
- *     uses: '@cognipipe/node-openai-embedding'
+ *     uses: '@cognipipe/node-openai/embedding'
  *     config:
  *       model: text-embedding-3-small
  *       input: 'Search query text'
  *       apiKeyEnv: OPENAI_API_KEY
  * ```
  */
-@CogniNode({ type: '@cognipipe/node-openai-embedding', version: '1.0.0' })
+@CogniNode({ type: '@cognipipe/node-openai/embedding', version: '1.0.0' })
 export class EmbeddingNode extends BaseNode {
   async execute(config: NodeConfig, _ctx: IExecutionContext): Promise<EmbeddingNodeOutput> {
     const cfg = EmbeddingConfigParser.parse(config);

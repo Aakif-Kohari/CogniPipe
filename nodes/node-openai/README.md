@@ -63,7 +63,7 @@ model: '{{ steps.summarize.output.aiMeta.modelUsed }}'
 ```yaml
 steps:
   - name: embed-query
-    uses: '@cognipipe/node-openai-embedding'
+    uses: '@cognipipe/node-openai/embedding'
     config:
       model: text-embedding-3-small
       input: 'Search query text'
