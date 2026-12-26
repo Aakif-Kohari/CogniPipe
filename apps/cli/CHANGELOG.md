@@ -1,5 +1,11 @@
 # cognipipe
 
+## 0.3.1
+
+### Patch Changes
+
+- 9ac7aaa: `cognipipe run` now says why a node package could not be imported, instead of only reporting that the node is not registered. `cognipipe test` names the package to install when `uses` points at a subpath of it.
+
 ## 0.3.0
 
 ### Minor Changes
