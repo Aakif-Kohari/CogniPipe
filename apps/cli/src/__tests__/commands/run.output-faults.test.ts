@@ -113,19 +113,26 @@ describe('cognipipe run --output-file faults', () => {
     mockFstatSync.mockImplementation(nodeFs.fstatSync);
   });
 
-  it('exits 1 when writing to the standard stream fails', async () => {
+  it('exits 1, without crashing, when the stream also emits an error event', async () => {
     const behind = nodeFs.statSync(file);
     mockFstatSync.mockReturnValueOnce(behind);
+    const listeners = process.stdout.listenerCount('error');
+    // As Node does for a closed pipe: the callback first, then the event.
     jest.spyOn(process.stdout, 'write').mockImplementation(((
       _chunk: unknown,
       done: (err?: Error) => void,
     ) => {
-      done(new Error('stream closed'));
-      return true;
+      const failure = new Error('write EPIPE');
+      done(failure);
+      process.stdout.emit('error', failure);
+      return false;
     }) as typeof process.stdout.write);
 
     await expect(run()).resolves.toBe(1);
 
-    expect(errorSpy.mock.calls.flat().join('\n')).toContain('stream closed');
+    const logged = errorSpy.mock.calls.flat().join('\n');
+    expect(logged).toContain('write EPIPE');
+    expect(logged).toContain('already ran');
+    expect(process.stdout.listenerCount('error')).toBe(listeners);
   });
 });

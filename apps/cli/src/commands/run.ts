@@ -109,10 +109,24 @@ function standardStreamFor(target: Stats): StandardStream | undefined {
   });
 }
 
-/** Writes `contents` to a standard stream, rejecting if the stream reports an error. */
+/**
+ * Writes `contents` to a standard stream, rejecting if the stream reports an error.
+ *
+ * A failed write, such as to a closed pipe, is reported to the callback and then also emitted as
+ * an `error` event, which ends the process if nothing is listening.
+ */
 async function writeToStandardStream(stream: StandardStream, contents: string): Promise<void> {
   await new Promise<void>((done, fail) => {
-    stream.write(contents, err => (err ? fail(err) : done()));
+    stream.once('error', fail);
+    stream.write(contents, err => {
+      if (err) {
+        // The listener stays, so that it receives the event that follows.
+        fail(err);
+      } else {
+        stream.off('error', fail);
+        done();
+      }
+    });
   });
 }
 
@@ -234,7 +248,10 @@ export function createRunCommand(): Command {
         }
 
         if (options.outputFile !== undefined) {
-          const outputPath = resolve(process.cwd(), options.outputFile);
+          // Not path.resolve(): it removes ".." as text, which is wrong after a directory link.
+          const outputPath = isAbsolute(options.outputFile)
+            ? options.outputFile
+            : `${process.cwd()}${sep}${options.outputFile}`;
           try {
             await writeOutputFile(outputPath, `${toStrictJson(result.outputs)}\n`);
           } catch (writeErr) {

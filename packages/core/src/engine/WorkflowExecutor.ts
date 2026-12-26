@@ -41,7 +41,12 @@ import { resolveContextPath } from './interpolation.js';
 import { CogniPipeError } from '../errors/CogniPipeError.js';
 import { COGNIPIPE_ERROR_CODES } from '../errors/errorCodes.js';
 import { isOutcomeUnknown } from '../errors/outcomeUnknown.js';
-import { describeReceived, excerpt, MAX_ERROR_TEXT_CHARS } from '../errors/redaction.js';
+import {
+  describeReceived,
+  excerpt,
+  MAX_ERROR_TEXT_CHARS,
+  sanitizeCause,
+} from '../errors/redaction.js';
 
 /** True when the failure says it must not be attempted again (e.g. an over-long Retry-After). */
 function isNotRetryable(err: unknown): boolean {
@@ -240,7 +245,7 @@ function toError(value: unknown): Error {
  *   `continueOnError`, and the steps whose write may have taken effect.
  * @returns The raw output values keyed by name; `{}` when none are declared.
  * @throws {CogniPipeError} WORKFLOW_OUTPUT_FAILED if a path resolves to `undefined` or `null`
- *   and the output has no `default`.
+ *   and the output has no `default`, or if reading the value throws.
  */
 function resolveOutputs(
   declared: Record<string, WorkflowOutputConfig> | undefined,
@@ -248,7 +253,36 @@ function resolveOutputs(
   run: { runId: string; failedSteps: string[]; unknownSteps: string[] },
 ): Record<string, unknown> {
   const entries = Object.entries(declared ?? {}).map(([name, output]): [string, unknown] => {
-    const value = resolveContextPath(ctx, output.from);
+    const failure = (reason: string, cause?: Error): CogniPipeError => {
+      const outputName = safeText(name);
+      const from = safeText(output.from);
+      return new CogniPipeError(
+        `Workflow output "${outputName}" could not be resolved: "${from}" ${reason} (run ${run.runId})`,
+        {
+          code: COGNIPIPE_ERROR_CODES.WORKFLOW_OUTPUT_FAILED,
+          context: {
+            outputName,
+            from,
+            runId: run.runId,
+            ...(run.failedSteps.length > 0 && { failedSteps: run.failedSteps }),
+            // The rejection replaces stepErrors, so carry uncertain writes over to the caller.
+            ...(run.unknownSteps.length > 0 && {
+              outcomeUnknown: true,
+              outcomeUnknownSteps: run.unknownSteps,
+            }),
+          },
+          cause,
+        },
+      );
+    };
+
+    let value: unknown;
+    try {
+      value = resolveContextPath(ctx, output.from);
+    } catch (err) {
+      // A getter on a step's output threw. A default does not hide this: the value is not missing.
+      throw failure('threw while being read.', sanitizeCause(err));
+    }
     if (value !== undefined && value !== null) {
       return [name, value];
     }
@@ -256,27 +290,9 @@ function resolveOutputs(
       // Copied so a caller that mutates the result cannot change the next run's default.
       return [name, globalThis.structuredClone(output.default)];
     }
-
-    const outputName = safeText(name);
-    const from = safeText(output.from);
-    throw new CogniPipeError(
-      `Workflow output "${outputName}" could not be resolved: "${from}" is missing or null. ` +
-        `Check the path, and whether a continueOnError step it reads from failed. ` +
-        `Add a "default" to the output if a missing value is acceptable. (run ${run.runId})`,
-      {
-        code: COGNIPIPE_ERROR_CODES.WORKFLOW_OUTPUT_FAILED,
-        context: {
-          outputName,
-          from,
-          runId: run.runId,
-          ...(run.failedSteps.length > 0 && { failedSteps: run.failedSteps }),
-          // The rejection replaces stepErrors, so carry uncertain writes over to the caller.
-          ...(run.unknownSteps.length > 0 && {
-            outcomeUnknown: true,
-            outcomeUnknownSteps: run.unknownSteps,
-          }),
-        },
-      },
+    throw failure(
+      'is missing or null. Check the path, and whether a continueOnError step it reads from failed. ' +
+        'Add a "default" to the output if a missing value is acceptable.',
     );
   });
   // fromEntries defines own properties, so no output name can touch the prototype.

@@ -444,6 +444,12 @@ describe('cognipipe run outputs that JSON cannot hold', () => {
     ['a boxed number', new Number(Infinity)],
     ['a class instance', new (class Result {})()],
     ['a custom null-rooted prototype', Object.create(Object.create(null) as object) as object],
+    [
+      'a prototype posing as Object.prototype',
+      Object.create(
+        Object.assign(Object.create(null) as object, { isPrototypeOf: true, constructor: Object }),
+      ) as object,
+    ],
     ['a function', () => 1],
     ['a symbol', Symbol('s')],
     ['an array hole', [undefined]],
@@ -568,17 +574,52 @@ describe('cognipipe run output file links', () => {
     await expect(readdir(join(dir, 'base'))).resolves.toEqual(['out.json', 'sub']);
   });
 
-  itPosix.each([
-    [40, 0],
-    [41, 1],
-  ])('handles a chain of %i dangling links with exit code %i', async (links, exitCode) => {
+  async function makeChain(links: number): Promise<string> {
     let next = 'end.json';
     for (let i = 1; i <= links; i += 1) {
       await symlink(next, join(dir, `l${i}`));
       next = `l${i}`;
     }
+    return join(dir, next);
+  }
 
-    await expect(run(['workflow.yaml', '--output-file', join(dir, next)])).resolves.toBe(exitCode);
+  itPosix('writes through a chain of 40 dangling links and keeps every link', async () => {
+    const head = await makeChain(40);
+
+    await expect(run(['workflow.yaml', '--output-file', head])).resolves.toBe(0);
+
+    expect(JSON.parse(await readFile(join(dir, 'end.json'), 'utf8'))).toEqual({ a: 1 });
+    for (let i = 1; i <= 40; i += 1) {
+      expect((await lstat(join(dir, `l${i}`))).isSymbolicLink()).toBe(true);
+    }
+  });
+
+  itPosix('refuses a chain of 41 dangling links without creating its target', async () => {
+    const head = await makeChain(41);
+
+    await expect(run(['workflow.yaml', '--output-file', head])).resolves.toBe(1);
+
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining(head));
+    await expect(readdir(dir)).resolves.not.toContain('end.json');
+  });
+
+  itPosix('does not collapse ".." typed after a directory link', async () => {
+    await mkdir(join(dir, 'real', 'inner'), { recursive: true });
+    await symlink(join(dir, 'real', 'inner'), join(dir, 'sub'));
+
+    await expect(run(['workflow.yaml', '--output-file', `${dir}/sub/../x.json`])).resolves.toBe(0);
+
+    expect(JSON.parse(await readFile(join(dir, 'real', 'x.json'), 'utf8'))).toEqual({ a: 1 });
+    await expect(readdir(dir)).resolves.toEqual(['real', 'sub']);
+  });
+
+  it('resolves a relative path from the working directory', async () => {
+    const name = `cognipipe-relative-${process.pid}.json`;
+
+    await expect(run(['workflow.yaml', '--output-file', name])).resolves.toBe(0);
+
+    expect(JSON.parse(await readFile(join(process.cwd(), name), 'utf8'))).toEqual({ a: 1 });
+    await rm(join(process.cwd(), name));
   });
 
   itPosix('exits 1 on a symlink loop', async () => {

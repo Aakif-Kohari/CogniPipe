@@ -11,14 +11,21 @@ function isPlainObject(value: object): boolean {
   if (proto === null) {
     return true;
   }
-  // Only a real Object.prototype has these; any other null-rooted object may carry data.
-  return Object.getPrototypeOf(proto) === null && Object.hasOwn(proto as object, 'isPrototypeOf');
+  // Accept only a realm's built-in Object.prototype: any other object in that position may carry
+  // data. Its constructor is the native Object, which points back at it and cannot be imitated.
+  const ctor: unknown = Object.getOwnPropertyDescriptor(proto, 'constructor')?.value;
+  return (
+    typeof ctor === 'function' &&
+    ctor.prototype === proto &&
+    Function.prototype.toString.call(ctor) === Function.prototype.toString.call(Object)
+  );
 }
 
 /**
  * Encodes `value` as indented JSON, refusing to change or drop data silently.
  * As with `JSON.stringify`, `undefined` properties, symbol keys and non-enumerable properties are
- * omitted, and `-0` is written as `0`.
+ * omitted, and `-0` is written as `0`. An object with a `toJSON()` method is written as whatever
+ * that method returns.
  *
  * @throws {TypeError} If the value holds a BigInt, a circular reference, a non-finite number,
  *   an invalid Date, a function, a symbol, an `undefined` array entry, or any object that is not

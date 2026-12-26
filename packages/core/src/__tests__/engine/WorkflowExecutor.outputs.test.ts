@@ -17,6 +17,13 @@ const executed = jest.fn();
 class ValueNode {
   async execute(config: Record<string, unknown>): Promise<NodeOutput> {
     executed(config);
+    if (config['getter'] === true) {
+      return {
+        get value(): unknown {
+          throw new Error('getter boom');
+        },
+      };
+    }
     if (config['fail'] === true) {
       throw new CogniPipeError('boom', {
         code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
@@ -200,6 +207,28 @@ describe('WorkflowExecutor output defaults', () => {
       expect(isCogniPipeError(err)).toBe(true);
       expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.WORKFLOW_VALIDATION_ERROR);
       expect(executed).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe('WorkflowExecutor output that throws while being read', () => {
+  it('fails with WORKFLOW_OUTPUT_FAILED, keeping the warning, even with a default', async () => {
+    expect.assertions(3);
+    try {
+      await makeExecutor().run(
+        workflow(
+          [
+            step('a', 1, { config: { getter: true } }),
+            step('b', 1, { config: { fail: true, unknown: true }, continueOnError: true }),
+          ],
+          { x: { from: 'steps.a.output.value', default: 'unused' } },
+        ),
+      );
+    } catch (err) {
+      const error = err as CogniPipeError;
+      expect(error.code).toBe(COGNIPIPE_ERROR_CODES.WORKFLOW_OUTPUT_FAILED);
+      expect(error.context).toMatchObject({ outputName: 'x', outcomeUnknownSteps: ['b'] });
+      expect((error.cause as Error).message).toBe('getter boom');
     }
   });
 });
