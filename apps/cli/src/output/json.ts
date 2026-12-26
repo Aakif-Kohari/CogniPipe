@@ -8,12 +8,17 @@ import { inspect } from 'node:util';
 /** True for `{}` literals and `Object.create(null)` objects, from any realm. */
 function isPlainObject(value: object): boolean {
   const proto: unknown = Object.getPrototypeOf(value);
-  return proto === null || Object.getPrototypeOf(proto) === null;
+  if (proto === null) {
+    return true;
+  }
+  // Only a real Object.prototype has these; any other null-rooted object may carry data.
+  return Object.getPrototypeOf(proto) === null && Object.hasOwn(proto as object, 'isPrototypeOf');
 }
 
 /**
  * Encodes `value` as indented JSON, refusing to change or drop data silently.
- * An `undefined` object property is omitted, as with `JSON.stringify`.
+ * As with `JSON.stringify`, `undefined` properties, symbol keys and non-enumerable properties are
+ * omitted, and `-0` is written as `0`.
  *
  * @throws {TypeError} If the value holds a BigInt, a circular reference, a non-finite number,
  *   an invalid Date, a function, a symbol, an `undefined` array entry, or any object that is not

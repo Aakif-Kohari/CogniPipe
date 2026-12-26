@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { lstat, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -433,6 +443,7 @@ describe('cognipipe run outputs that JSON cannot hold', () => {
     ['an Error', new Error('details')],
     ['a boxed number', new Number(Infinity)],
     ['a class instance', new (class Result {})()],
+    ['a custom null-rooted prototype', Object.create(Object.create(null) as object) as object],
     ['a function', () => 1],
     ['a symbol', Symbol('s')],
     ['an array hole', [undefined]],
@@ -444,6 +455,15 @@ describe('cognipipe run outputs that JSON cannot hold', () => {
     await expect(run(['workflow.yaml'])).resolves.toBe(0);
     await expect(run(['workflow.yaml', '--output-file', file])).resolves.toBe(1);
     await expect(readFile(file, 'utf8')).resolves.toBe('previous');
+  });
+
+  it('accepts an object with no prototype', async () => {
+    const value = Object.assign(Object.create(null) as object, { a: 1 });
+    mockRun.mockResolvedValue(makeExecutionResult({ outputs: { v: value } }));
+    const file = join(dir, 'out.json');
+
+    await expect(run(['workflow.yaml', '--output-file', file])).resolves.toBe(0);
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ v: { a: 1 } });
   });
 
   it('omits an undefined property, as JSON does', async () => {
@@ -522,6 +542,43 @@ describe('cognipipe run output file links', () => {
     expect((await lstat(join(dir, 'link.json'))).isSymbolicLink()).toBe(true);
     expect((await lstat(join(dir, 'middle.json'))).isSymbolicLink()).toBe(true);
     expect(JSON.parse(await readFile(join(dir, 'target.json'), 'utf8'))).toEqual({ a: 1 });
+  });
+
+  itPosix('creates the missing directories that a link points into', async () => {
+    await symlink('missing/deep/result.json', join(dir, 'link.json'));
+
+    await expect(run(['workflow.yaml', '--output-file', join(dir, 'link.json')])).resolves.toBe(0);
+
+    const written = await readFile(join(dir, 'missing', 'deep', 'result.json'), 'utf8');
+    expect(JSON.parse(written)).toEqual({ a: 1 });
+    expect((await lstat(join(dir, 'link.json'))).isSymbolicLink()).toBe(true);
+  });
+
+  itPosix('resolves ".." after a directory link the way the filesystem does', async () => {
+    await mkdir(join(dir, 'real', 'inner'), { recursive: true });
+    await mkdir(join(dir, 'base'));
+    await symlink('../real/inner', join(dir, 'base', 'sub'));
+    await symlink('sub/../x.json', join(dir, 'base', 'out.json'));
+
+    await expect(
+      run(['workflow.yaml', '--output-file', join(dir, 'base', 'out.json')]),
+    ).resolves.toBe(0);
+
+    expect(JSON.parse(await readFile(join(dir, 'real', 'x.json'), 'utf8'))).toEqual({ a: 1 });
+    await expect(readdir(join(dir, 'base'))).resolves.toEqual(['out.json', 'sub']);
+  });
+
+  itPosix.each([
+    [40, 0],
+    [41, 1],
+  ])('handles a chain of %i dangling links with exit code %i', async (links, exitCode) => {
+    let next = 'end.json';
+    for (let i = 1; i <= links; i += 1) {
+      await symlink(next, join(dir, `l${i}`));
+      next = `l${i}`;
+    }
+
+    await expect(run(['workflow.yaml', '--output-file', join(dir, next)])).resolves.toBe(exitCode);
   });
 
   itPosix('exits 1 on a symlink loop', async () => {

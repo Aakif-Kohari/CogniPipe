@@ -5,6 +5,7 @@
  * overriding single `node:fs/promises` calls and passing everything else through.
  */
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import * as nodeFs from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +13,9 @@ import { join } from 'node:path';
 const mockRename = jest.fn(fs.rename);
 const mockRm = jest.fn(fs.rm);
 const mockStat = jest.fn(fs.stat);
+const mockFstatSync = jest.fn(nodeFs.fstatSync);
+
+jest.unstable_mockModule('node:fs', () => ({ ...nodeFs, fstatSync: mockFstatSync }));
 
 jest.unstable_mockModule('node:fs/promises', () => ({
   ...fs,
@@ -85,5 +89,43 @@ describe('cognipipe run --output-file faults', () => {
 
     expect(errorSpy.mock.calls.flat().join('\n')).toContain('target changed');
     await expect(fs.readFile(file, 'utf8')).resolves.toBe('previous');
+  });
+
+  it.each([
+    ['stdout', 1, process.stdout],
+    ['stderr', 2, process.stderr],
+  ])('appends to %s when the path is the file behind it', async (_name, fd, stream) => {
+    const behind = nodeFs.statSync(file);
+    mockFstatSync.mockImplementation(((asked: number) =>
+      asked === fd ? behind : nodeFs.fstatSync(asked)) as typeof nodeFs.fstatSync);
+    const written = jest.spyOn(stream, 'write').mockImplementation(((
+      _chunk: unknown,
+      done: (err?: Error) => void,
+    ) => {
+      done();
+      return true;
+    }) as typeof stream.write);
+
+    await expect(run()).resolves.toBe(0);
+
+    expect(written).toHaveBeenCalledWith('{\n  "a": 1\n}\n', expect.any(Function));
+    await expect(fs.readFile(file, 'utf8')).resolves.toBe('previous');
+    mockFstatSync.mockImplementation(nodeFs.fstatSync);
+  });
+
+  it('exits 1 when writing to the standard stream fails', async () => {
+    const behind = nodeFs.statSync(file);
+    mockFstatSync.mockReturnValueOnce(behind);
+    jest.spyOn(process.stdout, 'write').mockImplementation(((
+      _chunk: unknown,
+      done: (err?: Error) => void,
+    ) => {
+      done(new Error('stream closed'));
+      return true;
+    }) as typeof process.stdout.write);
+
+    await expect(run()).resolves.toBe(1);
+
+    expect(errorSpy.mock.calls.flat().join('\n')).toContain('stream closed');
   });
 });

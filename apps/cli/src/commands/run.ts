@@ -6,9 +6,9 @@
  * Chains WorkflowParser → WorkflowValidator → node discovery → WorkflowExecutor.
  */
 import { randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
+import { constants, fstatSync, type Stats } from 'node:fs';
 import { mkdir, open, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { Command } from 'commander';
 import {
   WorkflowParser,
@@ -72,22 +72,48 @@ async function discoverAndRegisterNodes(uses: string[], registry: NodeRegistry):
 }
 
 /**
- * Follows a symlink whose final target does not exist yet, which `realpath()` cannot resolve.
+ * Finds the file that writing to `filePath` would reach, following symlinks even when the final
+ * target does not exist yet, and creates the directories that lead to it.
  *
- * @throws {Error} If the links form a loop.
+ * Link targets are not normalised as text: after a link to a directory, `..` means the parent of
+ * the directory the link points to, which only `realpath()` gets right.
+ *
+ * @throws {Error} If there are too many links, which includes a loop.
  */
-async function followDanglingLink(filePath: string): Promise<string> {
+async function resolveDestination(filePath: string): Promise<string> {
   let current = filePath;
-  // 40 is the Linux limit on nested links.
-  for (let depth = 0; depth < 40; depth += 1) {
+  // Up to 40 links, the Linux limit; the last pass confirms the final target is not another link.
+  for (let followed = 0; followed <= 40; followed += 1) {
+    await mkdir(dirname(current), { recursive: true });
+    current = join(await realpath(dirname(current)), basename(current));
     const link = await readlink(current).catch(() => undefined);
     if (link === undefined) {
       return current;
     }
-    const parent = await realpath(dirname(current));
-    current = resolve(parent, link);
+    current = isAbsolute(link) ? link : `${dirname(current)}${sep}${link}`;
   }
   throw new Error('Too many symbolic links');
+}
+
+type StandardStream = typeof process.stdout | typeof process.stderr;
+
+/**
+ * Returns the process's stdout or stderr when `target` is the file, pipe or socket behind it.
+ * Replacing or reopening that file would lose what the command has already printed there.
+ */
+function standardStreamFor(target: Stats): StandardStream | undefined {
+  return [process.stdout, process.stderr].find((_stream, index) => {
+    const open = fstatSync(index + 1);
+    // Some Windows filesystems report no inode, which would make unrelated files look equal.
+    return target.ino !== 0 && open.dev === target.dev && open.ino === target.ino;
+  });
+}
+
+/** Writes `contents` to a standard stream, rejecting if the stream reports an error. */
+async function writeToStandardStream(stream: StandardStream, contents: string): Promise<void> {
+  await new Promise<void>((done, fail) => {
+    stream.write(contents, err => (err ? fail(err) : done()));
+  });
 }
 
 /**
@@ -114,20 +140,27 @@ async function writeStream(filePath: string, contents: string): Promise<void> {
  * failed or interrupted write keeps the previous file. This needs write access to the target's
  * directory. On Linux and macOS the result is readable by its owner only (mode 0600), because
  * outputs can hold sensitive data. A symlink is followed, even if its target does not exist yet.
- * Targets that are not regular files, such as `/dev/stdout` or a named pipe, are written directly.
+ * A path that leads to this process's stdout or stderr, such as `/dev/stdout`, is appended to
+ * that stream. Other pipes and devices are written directly.
  *
  * @throws The underlying filesystem error if a directory or the file cannot be written.
  */
 async function writeOutputFile(filePath: string, contents: string): Promise<void> {
   await mkdir(dirname(filePath), { recursive: true });
   const existing = await stat(filePath).catch(() => undefined);
-  if (existing !== undefined && !existing.isFile()) {
-    await writeStream(filePath, contents);
-    return;
+  if (existing !== undefined) {
+    const stream = standardStreamFor(existing);
+    if (stream !== undefined) {
+      await writeToStandardStream(stream, contents);
+      return;
+    }
+    if (!existing.isFile()) {
+      await writeStream(filePath, contents);
+      return;
+    }
   }
 
-  const target =
-    existing === undefined ? await followDanglingLink(filePath) : await realpath(filePath);
+  const target = await resolveDestination(filePath);
   const temporary = join(dirname(target), `.cognipipe-${randomUUID()}.tmp`);
   try {
     await writeFile(temporary, contents, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
