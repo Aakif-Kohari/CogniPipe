@@ -876,3 +876,101 @@ describe('WorkflowValidator', () => {
     });
   });
 });
+
+describe('WorkflowValidator outputs', () => {
+  const withOutputs = (outputs: unknown) => ({ ...validWorkflow, outputs });
+
+  it('accepts a valid outputs block with a description and a default', () => {
+    const outputs = {
+      summary: { from: 'steps.fetch-data.output.content', description: 'The blurb' },
+      'story-url': { from: 'trigger.url', default: 'unknown' },
+      whole: { from: 'steps.fetch-data[0]' },
+    };
+
+    expect(validator.validate(withOutputs(outputs)).outputs).toEqual(outputs);
+  });
+
+  it.each([0, false, null, { a: 1 }])('keeps a default of %p', value => {
+    const result = validator.validate(withOutputs({ result: { from: 'trigger', default: value } }));
+
+    expect(result.outputs?.['result']?.default).toEqual(value);
+  });
+
+  it.each([
+    [
+      { summary: { from: 'steps.write-blurb.output' } },
+      'outputs.summary.from',
+      'Output "summary" reads from step "write-blurb" which is not defined in this workflow',
+    ],
+    [{ '1bad': { from: 'trigger' } }, 'outputs.1bad', 'Output names must start with'],
+    [{ summary: { from: '' } }, 'outputs.summary.from', 'non-empty context path'],
+    [{ summary: {} }, 'outputs.summary.from', 'must be a context path string'],
+    [[], 'outputs', 'must be an object that maps output names'],
+  ])('rejects %j', (outputs, path, message) => {
+    expect.assertions(4);
+    try {
+      validator.validate(withOutputs(outputs));
+    } catch (err) {
+      expect(isCogniPipeError(err)).toBe(true);
+      const error = err as CogniPipeError;
+      expect(error.code).toBe(COGNIPIPE_ERROR_CODES.WORKFLOW_VALIDATION_ERROR);
+      expect(error.message).toContain(message);
+      expect(error.context?.['path']).toBe(path);
+    }
+  });
+});
+
+describe('WorkflowValidator outputs hardening', () => {
+  const messageFor = (outputs: unknown): string => {
+    try {
+      validator.validate({ ...validWorkflow, outputs });
+    } catch (err) {
+      return JSON.stringify([(err as CogniPipeError).message, (err as CogniPipeError).context]);
+    }
+    return 'accepted';
+  };
+
+  it('rejects the reserved name __proto__ instead of dropping it', () => {
+    expect(messageFor(JSON.parse('{"__proto__":{"from":"trigger"}}'))).toContain('reserved');
+  });
+
+  it.each(['{{ trigger.a }}', 'trigger.a }}', ' trigger.a', 'trigger.a '])(
+    'rejects the non-plain path %j',
+    from => {
+      expect(messageFor({ x: { from } })).toContain('plain context path');
+    },
+  );
+
+  it.each([
+    { 'https://user:s3cret@host': { from: 'trigger' } },
+    { x: { from: 'steps.https://user:s3cret@host/path' } },
+    { x: { from: 'steps.https://user:s3.cret@host/path' } },
+  ])('never echoes URL credentials from %j', outputs => {
+    const message = messageFor(outputs);
+
+    expect(message).not.toBe('accepted');
+    expect(message).not.toContain('s3');
+  });
+
+  it('bounds a very long output name in the error path', () => {
+    expect(messageFor({ ['x'.repeat(5000)]: {} }).length).toBeLessThan(1000);
+  });
+
+  it('redacts URL credentials in an unknown dependsOn entry', () => {
+    const steps = [{ name: 'a', uses: 'x', dependsOn: ['https://user:s3cret@host'] }];
+
+    expect(() => validator.validate({ ...validWorkflow, steps })).toThrow('[redacted]');
+  });
+});
+
+describe('WorkflowValidator output step roots', () => {
+  const withFrom = (from: string) => ({ ...validWorkflow, outputs: { x: { from } } });
+
+  it.each(['steps[0].output', 'steps[fetch-data]', 'steps]a'])('rejects %j', from => {
+    expect(() => validator.validate(withFrom(from))).toThrow('not with a bracket');
+  });
+
+  it.each(['steps', 'steps.fetch-data.output.items[0]', 'stepsCount[0]'])('accepts %j', from => {
+    expect(() => validator.validate(withFrom(from))).not.toThrow();
+  });
+});

@@ -55,6 +55,7 @@ steps:
 - `retry: { attempts, delayMs, backoff }` runs a step's `execute()` up to `attempts` times in total, including the first (`linear` keeps the delay constant, `exponential` doubles it).
 - `getWorkflowJsonSchema()` returns the JSON Schema for `workflow.yaml`, also published as `@cognipipe/core/workflow.schema.json`, for editor autocomplete via the YAML language server.
 - `{{ ... }}` expressions in a step's `config` are resolved before the node runs. Objects and arrays are inserted as JSON.
+- `outputs:` names the results of a run. Each `from` path is read after every step has finished and returned raw on `result.outputs`. A missing or `null` value uses `default`, otherwise `run()` rejects with `WORKFLOW_OUTPUT_FAILED`.
 
 ## API
 
@@ -63,7 +64,8 @@ steps:
 | `WorkflowParser`                                                | `parseFile`, `parseYAML`, `parseJSON` → `unknown`    |
 | `WorkflowValidator`                                             | `validate(raw)` → typed `WorkflowConfig`             |
 | `NodeRegistry`                                                  | `register`, `get`, `has`, `instantiate`, `listTypes` |
-| `WorkflowExecutor`                                              | `run(config, initial?)` → `{ context, stepErrors }`  |
+| `WorkflowExecutor`                                              | `run(config, initial?)` → `ExecutionResult`          |
+| `resolveContextPath`                                            | Reads a context path without stringifying it         |
 | `ExecutionContext`                                              | Immutable key/value store with `interpolate()`       |
 | `resolveTemplate`, `resolveDotPath`                             | Interpolation utilities                              |
 | `detectCycles`                                                  | Cycle detection for `dependsOn` graphs               |
@@ -85,7 +87,7 @@ try {
 }
 ```
 
-Codes: `WORKFLOW_VALIDATION_ERROR`, `WORKFLOW_PARSE_ERROR`, `STEP_NOT_FOUND`, `NODE_NOT_REGISTERED`, `STEP_EXECUTION_FAILED`, `CIRCULAR_DEPENDENCY`, `INTERPOLATION_ERROR`, `CONTEXT_KEY_NOT_FOUND`, `NODE_INSTANTIATION_FAILED`, `NODE_CONFIG_INVALID`.
+Codes: `WORKFLOW_VALIDATION_ERROR`, `WORKFLOW_PARSE_ERROR`, `STEP_NOT_FOUND`, `NODE_NOT_REGISTERED`, `STEP_EXECUTION_FAILED`, `WORKFLOW_OUTPUT_FAILED`, `SCHEDULE_INVALID`, `CIRCULAR_DEPENDENCY`, `INTERPOLATION_ERROR`, `CONTEXT_KEY_NOT_FOUND`, `NODE_INSTANTIATION_FAILED`, `NODE_CONFIG_INVALID`.
 
 ## Related packages
 

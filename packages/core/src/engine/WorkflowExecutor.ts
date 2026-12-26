@@ -5,7 +5,8 @@
  * instantiates the node via NodeRegistry, resolves `{{ }}` expressions in the
  * step's config against ExecutionContext, calls the node's lifecycle hooks and
  * execute() method, and accumulates the step's output in the context under the
- * reserved `steps` namespace.
+ * reserved `steps` namespace. Once the run has finished, any `outputs` the
+ * workflow declares are read from the final context.
  *
  * Steps with no unmet `dependsOn` entries run concurrently. A step becomes
  * eligible to run once every entry in its `dependsOn` array has completed —
@@ -27,6 +28,7 @@ import type {
   NodeOutput,
   RetryConfig,
   StepResult,
+  WorkflowOutputConfig,
   ExecutionEventMap,
   ExecutionEventName,
   ExecutionEventListener,
@@ -35,10 +37,16 @@ import { randomUUID } from 'node:crypto';
 import { ExecutionContext } from './ExecutionContext.js';
 import { NodeRegistry } from './NodeRegistry.js';
 import { detectCycles } from './dag.js';
+import { resolveContextPath } from './interpolation.js';
 import { CogniPipeError } from '../errors/CogniPipeError.js';
 import { COGNIPIPE_ERROR_CODES } from '../errors/errorCodes.js';
 import { isOutcomeUnknown } from '../errors/outcomeUnknown.js';
-import { describeReceived, excerpt, MAX_ERROR_TEXT_CHARS } from '../errors/redaction.js';
+import {
+  describeReceived,
+  excerpt,
+  MAX_ERROR_TEXT_CHARS,
+  sanitizeCause,
+} from '../errors/redaction.js';
 
 /** True when the failure says it must not be attempted again (e.g. an over-long Retry-After). */
 function isNotRetryable(err: unknown): boolean {
@@ -82,6 +90,11 @@ export interface ExecutionResult {
    * execution event the run emitted, so overlapping runs can be told apart.
    */
   runId: string;
+  /**
+   * Resolved workflow outputs, keyed by output name. `{}` when the workflow declares none.
+   * Values are raw (numbers stay numbers, objects stay objects), not stringified.
+   */
+  outputs: Record<string, unknown>;
 }
 
 /**
@@ -221,6 +234,69 @@ function describeThrown(value: unknown): string {
 /** Returns `value` itself when it is an Error, otherwise a new Error describing it. Never throws. */
 function toError(value: unknown): Error {
   return isError(value) ? value : new Error(describeThrown(value));
+}
+
+/**
+ * Reads every declared workflow output from the final context. Only reads: never writes.
+ *
+ * @param declared - The workflow's `outputs` block, if any.
+ * @param ctx - The ExecutionContext after every step has settled.
+ * @param run - Reported on failure: the run's id, the steps that failed with
+ *   `continueOnError`, and the steps whose write may have taken effect.
+ * @returns The raw output values keyed by name; `{}` when none are declared.
+ * @throws {CogniPipeError} WORKFLOW_OUTPUT_FAILED if a path resolves to `undefined` or `null`
+ *   and the output has no `default`, or if reading the value throws.
+ */
+function resolveOutputs(
+  declared: Record<string, WorkflowOutputConfig> | undefined,
+  ctx: ExecutionContext,
+  run: { runId: string; failedSteps: string[]; unknownSteps: string[] },
+): Record<string, unknown> {
+  const entries = Object.entries(declared ?? {}).map(([name, output]): [string, unknown] => {
+    const failure = (reason: string, cause?: Error): CogniPipeError => {
+      const outputName = safeText(name);
+      const from = safeText(output.from);
+      return new CogniPipeError(
+        `Workflow output "${outputName}" could not be resolved: "${from}" ${reason} (run ${run.runId})`,
+        {
+          code: COGNIPIPE_ERROR_CODES.WORKFLOW_OUTPUT_FAILED,
+          context: {
+            outputName,
+            from,
+            runId: run.runId,
+            ...(run.failedSteps.length > 0 && { failedSteps: run.failedSteps }),
+            // The rejection replaces stepErrors, so carry uncertain writes over to the caller.
+            ...(run.unknownSteps.length > 0 && {
+              outcomeUnknown: true,
+              outcomeUnknownSteps: run.unknownSteps,
+            }),
+          },
+          cause,
+        },
+      );
+    };
+
+    let value: unknown;
+    try {
+      value = resolveContextPath(ctx, output.from);
+    } catch (err) {
+      // A getter on a step's output threw. A default does not hide this: the value is not missing.
+      throw failure('threw while being read.', sanitizeCause(err));
+    }
+    if (value !== undefined && value !== null) {
+      return [name, value];
+    }
+    if (output.default !== undefined) {
+      // Copied so a caller that mutates the result cannot change the next run's default.
+      return [name, globalThis.structuredClone(output.default)];
+    }
+    throw failure(
+      'is missing or null. Check the path, and whether a continueOnError step it reads from failed. ' +
+        'Add a "default" to the output if a missing value is acceptable.',
+    );
+  });
+  // fromEntries defines own properties, so no output name can touch the prototype.
+  return Object.fromEntries(entries);
 }
 
 /**
@@ -366,6 +442,22 @@ export class WorkflowExecutor {
    * @throws {CogniPipeError} CIRCULAR_DEPENDENCY if `dependsOn` contains a cycle.
    */
   assertRunnable(config: WorkflowConfig): void {
+    // A default that cannot be copied must fail here, not after the steps have had side effects.
+    for (const [name, output] of Object.entries(config.outputs ?? {})) {
+      try {
+        globalThis.structuredClone(output.default);
+      } catch {
+        const outputName = safeText(name);
+        throw new CogniPipeError(
+          `Workflow output "${outputName}" has a "default" that cannot be copied, such as a function or symbol. Use a plain JSON value.`,
+          {
+            code: COGNIPIPE_ERROR_CODES.WORKFLOW_VALIDATION_ERROR,
+            context: { outputName },
+          },
+        );
+      }
+    }
+
     // Every step's `uses` must be registered BEFORE any step runs: a typo in a
     // later step must not leave earlier steps' side effects partially applied.
     for (const step of config.steps) {
@@ -408,7 +500,8 @@ export class WorkflowExecutor {
    * @param config - A fully validated WorkflowConfig (output of WorkflowValidator.validate()).
    * @param initial - Optional seed data to pre-populate the ExecutionContext before
    *   the first step runs. Useful for injecting runtime values (e.g. trigger payload).
-   * @returns An ExecutionResult containing the final context and any step errors.
+   * @returns An ExecutionResult containing the final context, any step errors and the
+   *   resolved workflow outputs.
    * @throws {CogniPipeError} NODE_NOT_REGISTERED if any step's `uses` is not in the registry.
    *   Thrown before any step executes, during the upfront node validation pass.
    * @throws {CogniPipeError} CIRCULAR_DEPENDENCY if the workflow contains a cyclic dependsOn graph.
@@ -417,6 +510,8 @@ export class WorkflowExecutor {
    *   not true. Any step elsewhere in the graph still in flight is allowed to settle before
    *   this rejects, so a fatal failure in one branch never leaves an unrelated branch's
    *   context write half-applied.
+   * @throws {CogniPipeError} WORKFLOW_OUTPUT_FAILED if a declared output cannot be resolved and
+   *   has no `default`. Thrown after every step has run, so their side effects have happened.
    */
   async run(config: WorkflowConfig, initial?: Record<string, unknown>): Promise<ExecutionResult> {
     // 1. Upfront validation: every step's `uses` must be registered BEFORE any
@@ -581,13 +676,19 @@ export class WorkflowExecutor {
       throw fatalError;
     }
 
-    // 5. Return the final context and any accumulated step errors.
-    // Sort errors by declaration order to ensure deterministic output regardless
+    // 5. Sort errors by declaration order to ensure deterministic output regardless
     // of which independent continueOnError step finishes first.
     const order = new Map(config.steps.map((s, i) => [s.name, i]));
     stepErrors.sort((a, b) => order.get(a.stepName)! - order.get(b.stepName)!);
 
-    return { context: ctx, stepErrors, runId };
+    // 6. Resolve the declared outputs from the final context.
+    const outputs = resolveOutputs(config.outputs, ctx, {
+      runId,
+      failedSteps: stepErrors.map(({ stepName }) => safeText(stepName)),
+      unknownSteps,
+    });
+
+    return { context: ctx, stepErrors, runId, outputs };
   }
 
   /**

@@ -57,7 +57,10 @@ export class WorkflowValidator {
       }
 
       const path = issue.path
-        .map(seg => (typeof seg === 'number' ? `[${seg}]` : `.${String(seg)}`))
+        .map(seg =>
+          // Object keys come from the workflow file, so redact and bound each one before echoing it.
+          typeof seg === 'number' ? `[${seg}]` : `.${String(describeReceived(String(seg)))}`,
+        )
         .join('')
         .replace(/^\./, '');
 
@@ -68,7 +71,7 @@ export class WorkflowValidator {
         (acc, seg) =>
           acc != null && typeof acc === 'object'
             ? (acc as Record<string | number, unknown>)[seg as string | number]
-            : /* istanbul ignore next -- WorkflowConfigSchema has no custom refinements; its paths cannot continue below a primitive */ undefined,
+            : /* istanbul ignore next -- no schema issue path continues below a primitive */ undefined,
         raw,
       );
 

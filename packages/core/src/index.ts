@@ -10,6 +10,7 @@
  * import { WorkflowValidator, WorkflowConfigSchema } from '@cognipipe/core';
  * import { getWorkflowJsonSchema } from '@cognipipe/core';
  * import { ExecutionContext, resolveTemplate, resolveDotPath } from '@cognipipe/core';
+ * import { resolveContextPath, WorkflowOutputSchema } from '@cognipipe/core';
  * import { WorkflowParser, SUPPORTED_EXTENSIONS } from '@cognipipe/core';
  * import { NodeRegistry } from '@cognipipe/core';
  * import { WorkflowExecutor } from '@cognipipe/core';
@@ -25,16 +26,25 @@
  *   {@link describeReceived}, {@link sanitizeCause}, {@link MAX_RECEIVED_STRING_CHARS}, {@link MAX_ERROR_TEXT_CHARS}
  * - `errors/outcomeUnknown` — {@link isOutcomeUnknown}, {@link OUTCOME_UNKNOWN_CONTEXT_KEY}
  * - `engine/WorkflowValidator` — {@link WorkflowValidator}
- * - `engine/schemas`         — {@link WorkflowConfigSchema}, {@link StepConfigSchema}, {@link RetryConfigSchema}
+ * - `engine/schemas`         — {@link WorkflowConfigSchema}, {@link StepConfigSchema}, {@link RetryConfigSchema},
+ *   {@link WorkflowOutputSchema}
  * - `engine/workflowJsonSchema` — {@link getWorkflowJsonSchema}
  * - `engine/WorkflowParser`  — {@link WorkflowParser}, {@link SUPPORTED_EXTENSIONS}, {@link SupportedExtension}
  * - `engine/ExecutionContext` — {@link ExecutionContext}
- * - `engine/interpolation`    — {@link resolveTemplate}, {@link resolveDotPath}
+ * - `engine/interpolation`    — {@link resolveTemplate}, {@link resolveDotPath}, {@link resolveContextPath}
  * - `engine/NodeRegistry`     — {@link NodeRegistry}, {@link NodeConstructor}
  * - `engine/WorkflowExecutor` — {@link WorkflowExecutor} (incl. live `on()` / `off()` step events), {@link ExecutionResult}, {@link StepError}
  * - `engine/dag`              — {@link detectCycles}
  * - `engine/cron`             — {@link parseCron}, {@link nextCronRun}, {@link ParsedCron}, {@link SchedulerTimezone}
  * - `engine/WorkflowScheduler` — {@link WorkflowScheduler}, {@link ScheduledJob}, {@link ScheduleOptions}, {@link ScheduledRunInfo}
+ *
+ * @example
+ * ```typescript
+ * // Workflow outputs: declare `outputs:` in the workflow, then read the raw values by name.
+ * const config = new WorkflowValidator().validate(await new WorkflowParser().parseFile(path));
+ * const { outputs } = await new WorkflowExecutor(registry).run(config);
+ * console.log(outputs['summary']);
+ * ```
  */
 export { CogniPipeError, isCogniPipeError } from './errors/CogniPipeError.js';
 export type { CogniPipeErrorOptions } from './errors/CogniPipeError.js';
@@ -55,10 +65,15 @@ export {
   isPreSendFailure,
 } from './errors/outcomeUnknown.js';
 export { WorkflowValidator } from './engine/WorkflowValidator.js';
-export { WorkflowConfigSchema, StepConfigSchema, RetryConfigSchema } from './engine/schemas.js';
+export {
+  WorkflowConfigSchema,
+  StepConfigSchema,
+  RetryConfigSchema,
+  WorkflowOutputSchema,
+} from './engine/schemas.js';
 export { getWorkflowJsonSchema } from './engine/workflowJsonSchema.js';
 export { ExecutionContext } from './engine/ExecutionContext.js';
-export { resolveTemplate, resolveDotPath } from './engine/interpolation.js';
+export { resolveTemplate, resolveDotPath, resolveContextPath } from './engine/interpolation.js';
 export { WorkflowParser, SUPPORTED_EXTENSIONS } from './engine/WorkflowParser.js';
 export type { SupportedExtension } from './engine/WorkflowParser.js';
 export { NodeRegistry } from './engine/NodeRegistry.js';

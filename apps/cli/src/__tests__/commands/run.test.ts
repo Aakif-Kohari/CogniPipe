@@ -1,4 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const mockParseFile = jest.fn();
 const mockValidate = jest.fn();
@@ -56,12 +69,17 @@ function makeConfig(
 }
 
 function makeExecutionResult(
-  overrides: Partial<{ steps: Record<string, unknown>; stepErrors: unknown[] }> = {},
+  overrides: Partial<{
+    steps: Record<string, unknown>;
+    stepErrors: unknown[];
+    outputs: Record<string, unknown>;
+  }> = {},
 ) {
   const steps = overrides.steps ?? {};
   return {
     context: { toJSON: () => ({ steps }) },
     stepErrors: overrides.stepErrors ?? [],
+    outputs: overrides.outputs ?? {},
   };
 }
 
@@ -338,5 +356,276 @@ describe('cognipipe run', () => {
 
     expect(exitCode).toBe(1);
     expect(errorSpy).toHaveBeenCalledWith('   Details:', expect.stringContaining('step-1'));
+  });
+});
+
+describe('cognipipe run outputs', () => {
+  const outputs = { summary: 'hello', count: 3 };
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'cognipipe-run-'));
+    mockParseFile.mockResolvedValue({});
+    mockValidate.mockReturnValue(makeConfig());
+    mockRun.mockResolvedValue(makeExecutionResult({ outputs }));
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('prints the outputs after the completed line', async () => {
+    const exitCode = await run(['workflow.yaml']);
+
+    expect(exitCode).toBe(0);
+    const lines = logSpy.mock.calls.map(call => String(call[0]));
+    const completed = lines.findIndex(line => line.includes('completed'));
+    expect(lines.slice(completed + 1)).toEqual(['Outputs:', JSON.stringify(outputs, null, 2)]);
+  });
+
+  it('prints no Outputs section when there are none', async () => {
+    mockRun.mockResolvedValue(makeExecutionResult());
+
+    await run(['workflow.yaml']);
+
+    expect(logSpy).not.toHaveBeenCalledWith('Outputs:');
+  });
+
+  it('writes pretty JSON to --output-file, creating directories and overwriting', async () => {
+    const file = join(dir, 'nested', 'deep', 'out.json');
+
+    await run(['workflow.yaml', '--output-file', file]);
+    await writeFile(file, 'stale content that is longer than the real outputs, to be replaced');
+    const exitCode = await run(['workflow.yaml', '--output-file', file]);
+
+    expect(exitCode).toBe(0);
+    await expect(readFile(file, 'utf8')).resolves.toBe(`${JSON.stringify(outputs, null, 2)}\n`);
+  });
+
+  it('exits 1 and names the path when --output-file cannot be written', async () => {
+    const blocker = join(dir, 'not-a-directory');
+    await writeFile(blocker, '');
+    const file = join(blocker, 'out.json');
+
+    const exitCode = await run(['workflow.yaml', '--output-file', file]);
+
+    expect(exitCode).toBe(1);
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining(file));
+  });
+});
+
+// POSIX permission bits, symlinks and /dev/null are not available in the same form on Windows.
+const itPosix = process.platform === 'win32' ? it.skip : it;
+
+describe('cognipipe run outputs that JSON cannot hold', () => {
+  const circular: Record<string, unknown> = {};
+  circular['self'] = circular;
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'cognipipe-json-'));
+    mockParseFile.mockResolvedValue({});
+    mockValidate.mockReturnValue(makeConfig());
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['a BigInt', 42n],
+    ['a circular object', circular],
+    ['Infinity', Infinity],
+    ['an invalid Date', new Date('nope')],
+    ['a Map', new Map([['a', 1]])],
+    ['a Set', new Set([1])],
+    ['a RegExp', /a/],
+    ['an Error', new Error('details')],
+    ['a boxed number', new Number(Infinity)],
+    ['a class instance', new (class Result {})()],
+    ['a custom null-rooted prototype', Object.create(Object.create(null) as object) as object],
+    [
+      'a prototype posing as Object.prototype',
+      Object.create(
+        Object.assign(Object.create(null) as object, { isPrototypeOf: true, constructor: Object }),
+      ) as object,
+    ],
+    ['a function', () => 1],
+    ['a symbol', Symbol('s')],
+    ['an array hole', [undefined]],
+  ])('prints %s, and fails only when a file was requested', async (_label, value) => {
+    mockRun.mockResolvedValue(makeExecutionResult({ outputs: { value } }));
+    const file = join(dir, 'out.json');
+    await writeFile(file, 'previous');
+
+    await expect(run(['workflow.yaml'])).resolves.toBe(0);
+    await expect(run(['workflow.yaml', '--output-file', file])).resolves.toBe(1);
+    await expect(readFile(file, 'utf8')).resolves.toBe('previous');
+  });
+
+  it('accepts an object with no prototype', async () => {
+    const value = Object.assign(Object.create(null) as object, { a: 1 });
+    mockRun.mockResolvedValue(makeExecutionResult({ outputs: { v: value } }));
+    const file = join(dir, 'out.json');
+
+    await expect(run(['workflow.yaml', '--output-file', file])).resolves.toBe(0);
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ v: { a: 1 } });
+  });
+
+  it('omits an undefined property, as JSON does', async () => {
+    mockRun.mockResolvedValue(makeExecutionResult({ outputs: { v: { a: 1, b: undefined } } }));
+    const file = join(dir, 'out.json');
+
+    await expect(run(['workflow.yaml', '--output-file', file])).resolves.toBe(0);
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ v: { a: 1 } });
+  });
+
+  itPosix('writes an owner-only file through a symlink and leaves no temporary file', async () => {
+    mockRun.mockResolvedValue(makeExecutionResult({ outputs: { a: 1 } }));
+    const target = join(dir, 'target.json');
+    const link = join(dir, 'link.json');
+    await writeFile(target, 'old', { mode: 0o644 });
+    await symlink(target, link);
+
+    await expect(run(['workflow.yaml', '--output-file', link])).resolves.toBe(0);
+
+    expect(JSON.parse(await readFile(target, 'utf8'))).toEqual({ a: 1 });
+    expect((await stat(target)).mode & 0o777).toBe(0o600);
+    await expect(readdir(dir)).resolves.toEqual(['link.json', 'target.json']);
+  });
+
+  itPosix('writes directly to a target that is not a regular file', async () => {
+    mockRun.mockResolvedValue(makeExecutionResult({ outputs: { a: 1 } }));
+
+    await expect(run(['workflow.yaml', '--output-file', '/dev/null'])).resolves.toBe(0);
+    expect((await stat('/dev/null')).isCharacterDevice()).toBe(true);
+  });
+
+  it('exits 1 when the target is a directory', async () => {
+    mockRun.mockResolvedValue(makeExecutionResult({ outputs: { a: 1 } }));
+
+    await expect(run(['workflow.yaml', '--output-file', dir])).resolves.toBe(1);
+  });
+});
+
+describe('cognipipe run output file cleanup', () => {
+  it('removes the temporary file when the rename fails', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cognipipe-rename-'));
+    mockParseFile.mockResolvedValue({});
+    mockValidate.mockReturnValue(makeConfig());
+    mockRun.mockResolvedValue(makeExecutionResult({ outputs: { a: 1 } }));
+
+    // A name over the filesystem limit: the temporary file is written, then rename() fails.
+    await expect(run(['workflow.yaml', '--output-file', join(dir, 'x'.repeat(300))])).resolves.toBe(
+      1,
+    );
+    await expect(readdir(dir)).resolves.toEqual([]);
+
+    await rm(dir, { recursive: true, force: true });
+  });
+});
+
+describe('cognipipe run output file links', () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'cognipipe-link-'));
+    mockParseFile.mockResolvedValue({});
+    mockValidate.mockReturnValue(makeConfig());
+    mockRun.mockResolvedValue(makeExecutionResult({ outputs: { a: 1 } }));
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  itPosix('creates the missing target of a chain of symlinks and keeps the links', async () => {
+    await symlink('middle.json', join(dir, 'link.json'));
+    await symlink('target.json', join(dir, 'middle.json'));
+
+    await expect(run(['workflow.yaml', '--output-file', join(dir, 'link.json')])).resolves.toBe(0);
+
+    expect((await lstat(join(dir, 'link.json'))).isSymbolicLink()).toBe(true);
+    expect((await lstat(join(dir, 'middle.json'))).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(await readFile(join(dir, 'target.json'), 'utf8'))).toEqual({ a: 1 });
+  });
+
+  itPosix('creates the missing directories that a link points into', async () => {
+    await symlink('missing/deep/result.json', join(dir, 'link.json'));
+
+    await expect(run(['workflow.yaml', '--output-file', join(dir, 'link.json')])).resolves.toBe(0);
+
+    const written = await readFile(join(dir, 'missing', 'deep', 'result.json'), 'utf8');
+    expect(JSON.parse(written)).toEqual({ a: 1 });
+    expect((await lstat(join(dir, 'link.json'))).isSymbolicLink()).toBe(true);
+  });
+
+  itPosix('resolves ".." after a directory link the way the filesystem does', async () => {
+    await mkdir(join(dir, 'real', 'inner'), { recursive: true });
+    await mkdir(join(dir, 'base'));
+    await symlink('../real/inner', join(dir, 'base', 'sub'));
+    await symlink('sub/../x.json', join(dir, 'base', 'out.json'));
+
+    await expect(
+      run(['workflow.yaml', '--output-file', join(dir, 'base', 'out.json')]),
+    ).resolves.toBe(0);
+
+    expect(JSON.parse(await readFile(join(dir, 'real', 'x.json'), 'utf8'))).toEqual({ a: 1 });
+    await expect(readdir(join(dir, 'base'))).resolves.toEqual(['out.json', 'sub']);
+  });
+
+  async function makeChain(links: number): Promise<string> {
+    let next = 'end.json';
+    for (let i = 1; i <= links; i += 1) {
+      await symlink(next, join(dir, `l${i}`));
+      next = `l${i}`;
+    }
+    return join(dir, next);
+  }
+
+  itPosix('writes through a chain of 40 dangling links and keeps every link', async () => {
+    const head = await makeChain(40);
+
+    await expect(run(['workflow.yaml', '--output-file', head])).resolves.toBe(0);
+
+    expect(JSON.parse(await readFile(join(dir, 'end.json'), 'utf8'))).toEqual({ a: 1 });
+    for (let i = 1; i <= 40; i += 1) {
+      expect((await lstat(join(dir, `l${i}`))).isSymbolicLink()).toBe(true);
+    }
+  });
+
+  itPosix('refuses a chain of 41 dangling links without creating its target', async () => {
+    const head = await makeChain(41);
+
+    await expect(run(['workflow.yaml', '--output-file', head])).resolves.toBe(1);
+
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining(head));
+    await expect(readdir(dir)).resolves.not.toContain('end.json');
+  });
+
+  itPosix('does not collapse ".." typed after a directory link', async () => {
+    await mkdir(join(dir, 'real', 'inner'), { recursive: true });
+    await symlink(join(dir, 'real', 'inner'), join(dir, 'sub'));
+
+    await expect(run(['workflow.yaml', '--output-file', `${dir}/sub/../x.json`])).resolves.toBe(0);
+
+    expect(JSON.parse(await readFile(join(dir, 'real', 'x.json'), 'utf8'))).toEqual({ a: 1 });
+    await expect(readdir(dir)).resolves.toEqual(['real', 'sub']);
+  });
+
+  it('resolves a relative path from the working directory', async () => {
+    const name = `cognipipe-relative-${process.pid}.json`;
+
+    await expect(run(['workflow.yaml', '--output-file', name])).resolves.toBe(0);
+
+    expect(JSON.parse(await readFile(join(process.cwd(), name), 'utf8'))).toEqual({ a: 1 });
+    await rm(join(process.cwd(), name));
+  });
+
+  itPosix('exits 1 on a symlink loop', async () => {
+    await symlink('b.json', join(dir, 'a.json'));
+    await symlink('a.json', join(dir, 'b.json'));
+
+    await expect(run(['workflow.yaml', '--output-file', join(dir, 'a.json')])).resolves.toBe(1);
   });
 });

@@ -1,15 +1,15 @@
 /**
  * @module interpolation
  *
- * Pure functions for resolving dot-notation paths and `{{ expression }}`
- * template tokens against an ExecutionContext store. Neither function holds
- * state — both are safe to call concurrently across step executions.
+ * Pure functions for resolving dot-notation paths, context paths and
+ * `{{ expression }}` template tokens against an ExecutionContext store. None of
+ * them holds state, so all are safe to call concurrently across step executions.
  */
 
 import type { IExecutionContext } from '@cognipipe/types';
 import { CogniPipeError } from '../errors/CogniPipeError.js';
 import { COGNIPIPE_ERROR_CODES } from '../errors/errorCodes.js';
-import { excerpt } from '../errors/redaction.js';
+import { describeReceived, excerpt } from '../errors/redaction.js';
 
 /**
  * Matches `{{ expression }}` tokens, capturing the raw inner content.
@@ -35,7 +35,8 @@ const TOKEN_PATTERN = /{{([^{}]+)}}/g;
  * are filtered out.
  *
  * Returns `undefined` at any point a segment does not exist — callers decide
- * whether to throw. Never throws on missing paths.
+ * whether to throw. Never throws on missing paths. Inherited methods and an
+ * inherited `__proto__` count as missing.
  *
  * @param obj  - The root object to traverse.
  * @param path - Dot-notation path (e.g. `"fetch-issues.output.users[0].email"`).
@@ -69,10 +70,62 @@ export function resolveDotPath(obj: unknown, path: string): unknown {
       return undefined;
     }
     // Bracket notation supports hyphenated keys like "fetch-issues".
-    current = (current as Record<string, unknown>)[segment];
+    const record = current as Record<string, unknown>;
+    const next = record[segment];
+    // Never hand out inherited methods (constructor, toString, map) or the prototype itself.
+    if (
+      !Object.hasOwn(record, segment) &&
+      (segment === '__proto__' || typeof next === 'function')
+    ) {
+      return undefined;
+    }
+    current = next;
   }
 
   return current;
+}
+
+/**
+ * Splits a context path at its first `.`, `[` or `]` into the root context key
+ * and the remaining path inside that key's value.
+ */
+function splitContextPath(path: string): { rootKey: string; remainderPath: string } {
+  const separatorIndex = path.search(/[.[\]]/);
+  if (separatorIndex === -1) {
+    return { rootKey: path, remainderPath: '' };
+  }
+  return {
+    rootKey: path.slice(0, separatorIndex),
+    remainderPath: path.slice(separatorIndex).replace(/^\./, ''),
+  };
+}
+
+/**
+ * Reads a context path and returns the raw value, without converting it to a string.
+ * Uses the same path grammar as `{{ }}` interpolation: the root context key runs up to the
+ * first `.` or `[`, and the rest is resolved with {@link resolveDotPath}.
+ *
+ * Never throws on a missing path.
+ *
+ * @param ctx  - The ExecutionContext to read from.
+ * @param path - Context path without braces, e.g. `"steps.fetch-issues.output.users[0]"`.
+ * @returns The value at `path`, or `undefined` if the root key is missing or `null`, or if
+ *   any later segment does not exist. A `null` found below the root is returned as `null`.
+ *
+ * @example
+ * ```typescript
+ * // ctx store: { steps: { 'fetch-issues': { output: { count: 42 } } } }
+ * resolveContextPath(ctx, 'steps.fetch-issues.output.count');
+ * // → 42 (a number, not '42')
+ * ```
+ */
+export function resolveContextPath(ctx: IExecutionContext, path: string): unknown {
+  const { rootKey, remainderPath } = splitContextPath(path);
+  const storedValue = ctx.get(rootKey);
+  if (storedValue === undefined || storedValue === null) {
+    return undefined;
+  }
+  return resolveDotPath(storedValue, remainderPath);
 }
 
 /**
@@ -117,21 +170,25 @@ export function resolveTemplate(template: string, context: IExecutionContext): s
       );
     }
 
-    // Split on the first "." only to isolate the root context key.
-    const separatorMatch = expression.match(/[.[\]]/);
-    const separatorIndex = separatorMatch?.index ?? -1;
-    const rootKey = separatorIndex === -1 ? expression : expression.slice(0, separatorIndex);
-    const remainderPath =
-      separatorIndex === -1 ? '' : expression.slice(separatorIndex).replace(/^\./, '');
+    const { rootKey, remainderPath } = splitContextPath(expression);
+    // The token comes from the workflow file, so mask URL credentials before echoing any of it.
+    // `context` keeps the full length; messages are bounded with excerpt().
+    const redact = (text: string): string =>
+      String(describeReceived(text, Number.MAX_SAFE_INTEGER));
+    const shown = {
+      expression: redact(expression),
+      rootKey: redact(rootKey),
+      remainderPath: redact(remainderPath),
+    };
 
     const storedValue = context.get(rootKey);
 
     if (storedValue === undefined || storedValue === null) {
       throw new CogniPipeError(
-        `Context interpolation failed: "{{ ${excerpt(expression)} }}" — key "${excerpt(rootKey)}" is not in the context or resolved to null. Ensure the referenced step ran before this one.`,
+        `Context interpolation failed: "{{ ${excerpt(shown.expression)} }}" — key "${excerpt(shown.rootKey)}" is not in the context or resolved to null. Ensure the referenced step ran before this one.`,
         {
           code: COGNIPIPE_ERROR_CODES.INTERPOLATION_ERROR,
-          context: { expression, rootKey },
+          context: { expression: shown.expression, rootKey: shown.rootKey },
         },
       );
     }
@@ -140,10 +197,10 @@ export function resolveTemplate(template: string, context: IExecutionContext): s
 
     if (resolvedValue === undefined || resolvedValue === null) {
       throw new CogniPipeError(
-        `Context interpolation failed: "{{ ${excerpt(expression)} }}" — path "${excerpt(remainderPath)}" could not be resolved on the stored value or resolved to null. Check the path against the producing step's output.`,
+        `Context interpolation failed: "{{ ${excerpt(shown.expression)} }}" — path "${excerpt(shown.remainderPath)}" could not be resolved on the stored value or resolved to null. Check the path against the producing step's output.`,
         {
           code: COGNIPIPE_ERROR_CODES.INTERPOLATION_ERROR,
-          context: { expression, rootKey, remainderPath },
+          context: shown,
         },
       );
     }
@@ -162,10 +219,10 @@ export function resolveTemplate(template: string, context: IExecutionContext): s
     }
     if (json === undefined) {
       throw new CogniPipeError(
-        `Context interpolation failed: "{{ ${excerpt(expression)} }}" — the resolved value could not be serialized to JSON (circular reference, BigInt, or a toJSON() that threw or returned nothing). Return a plain JSON-serializable value from the step.`,
+        `Context interpolation failed: "{{ ${excerpt(shown.expression)} }}" — the resolved value could not be serialized to JSON (circular reference, BigInt, or a toJSON() that threw or returned nothing). Return a plain JSON-serializable value from the step.`,
         {
           code: COGNIPIPE_ERROR_CODES.INTERPOLATION_ERROR,
-          context: { expression, rootKey, remainderPath },
+          context: shown,
           cause,
         },
       );

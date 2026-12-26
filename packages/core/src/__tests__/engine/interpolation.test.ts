@@ -1,4 +1,4 @@
-import { resolveDotPath, resolveTemplate } from '../../engine/interpolation';
+import { resolveContextPath, resolveDotPath, resolveTemplate } from '../../engine/interpolation';
 import { ExecutionContext } from '../../engine/ExecutionContext';
 import { CogniPipeError, isCogniPipeError } from '../../errors/CogniPipeError';
 import { COGNIPIPE_ERROR_CODES } from '../../errors/errorCodes';
@@ -270,5 +270,78 @@ describe('resolveTemplate — ReDoS resistance (CodeQL js/polynomial-redos)', ()
     // failed start position fail in O(1).
     expect(result).toBe(malicious);
     expect(elapsed).toBeLessThan(200);
+  });
+});
+
+describe('resolveContextPath', () => {
+  const ctx = new ExecutionContext({
+    steps: { 'fetch-issues': { output: { count: 42, items: ['a', 'b'], none: null } } },
+    empty: null,
+    list: [1, 2],
+  });
+
+  it('returns the raw value under a hyphenated step name', () => {
+    expect(resolveContextPath(ctx, 'steps.fetch-issues.output.count')).toBe(42);
+  });
+
+  it('resolves an array index, also directly after the root key', () => {
+    expect(resolveContextPath(ctx, 'steps.fetch-issues.output.items[0]')).toBe('a');
+    expect(resolveContextPath(ctx, 'list[1]')).toBe(2);
+  });
+
+  it('returns the whole stored value for a bare root key', () => {
+    expect(resolveContextPath(ctx, 'list')).toEqual([1, 2]);
+  });
+
+  it('returns undefined for a missing or null root', () => {
+    expect(resolveContextPath(ctx, 'nope.a')).toBeUndefined();
+    expect(resolveContextPath(ctx, 'empty')).toBeUndefined();
+    expect(resolveContextPath(ctx, 'empty.a')).toBeUndefined();
+  });
+
+  it('returns a null found below the root as null', () => {
+    expect(resolveContextPath(ctx, 'steps.fetch-issues.output.none')).toBeNull();
+  });
+});
+
+describe('inherited members', () => {
+  const ctx = new ExecutionContext({ data: { text: 'a', list: [1] } });
+
+  it.each(['data.constructor', 'data.toString', 'data.list.map', 'data.__proto__'])(
+    'treats %s as missing',
+    path => {
+      expect(resolveContextPath(ctx, path)).toBeUndefined();
+      expect(() => resolveTemplate(`{{ ${path} }}`, ctx)).toThrow('could not be resolved');
+    },
+  );
+
+  it('still reads own properties and inherited getters', () => {
+    class Result {
+      get total(): number {
+        return 3;
+      }
+    }
+    const own = new ExecutionContext({ data: { constructor: 'mine' }, result: new Result() });
+
+    expect(resolveContextPath(own, 'data.constructor')).toBe('mine');
+    expect(resolveContextPath(own, 'result.total')).toBe(3);
+    expect(resolveContextPath(ctx, 'data.list.length')).toBe(1);
+  });
+});
+
+describe('interpolation error redaction', () => {
+  it.each([
+    '{{ steps.https://user:s3cret@host }}',
+    '{{ data.https://user:s3cret@host }}',
+    '{{ https://user:s3cret@host }}',
+  ])('never echoes URL credentials from %s', template => {
+    const ctx = new ExecutionContext({ data: {} });
+    expect.assertions(1);
+    try {
+      resolveTemplate(template, ctx);
+    } catch (err) {
+      const error = err as CogniPipeError;
+      expect(JSON.stringify([error.message, error.context])).not.toContain('s3cret');
+    }
   });
 });

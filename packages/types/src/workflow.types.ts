@@ -7,6 +7,32 @@
  */
 
 /**
+ * One named, publicly exposed result of a workflow run, declared under `outputs:`.
+ *
+ * @example
+ * ```typescript
+ * const summary: WorkflowOutputConfig = {
+ *   from: 'steps.write-blurb.output.content',
+ *   description: 'The generated blurb',
+ * };
+ * ```
+ */
+export interface WorkflowOutputConfig {
+  /**
+   * Context path, e.g. `'steps.write-blurb.output.content'`. The root may be `steps`, `trigger`
+   * or any other seeded context key. This is a plain path, not a `{{ }}` template.
+   */
+  from: string;
+  /**
+   * Value used when `from` resolves to `undefined` or `null`. Any JSON value.
+   * Omit it to make an unresolved output fail the run.
+   */
+  default?: unknown;
+  /** Human-readable description, for use by tooling. */
+  description?: string;
+}
+
+/**
  * Top-level configuration object for a CogniPipe workflow.
  * This is the parsed and validated representation of a `workflow.yaml` file.
  * All fields have been type-checked before this type is used in the engine.
@@ -49,6 +75,11 @@ export interface WorkflowConfig {
    * express dependencies and enable parallel execution.
    */
   steps: StepConfig[];
+  /**
+   * Optional named results of a run, keyed by output name. Each one is resolved after the run's
+   * steps have finished and returned on `ExecutionResult.outputs` (see `@cognipipe/core`).
+   */
+  outputs?: Record<string, WorkflowOutputConfig>;
 }
 
 /**
