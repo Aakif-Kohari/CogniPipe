@@ -55,6 +55,22 @@ jest.unstable_mockModule(
   { virtual: true },
 );
 
+jest.unstable_mockModule(
+  '@cognipipe/node-fake-broken',
+  () => {
+    throw new Error(`boom while loading ${'x'.repeat(2000)}`);
+  },
+  { virtual: true },
+);
+
+jest.unstable_mockModule(
+  '@cognipipe/node-fake-throws-string',
+  () => {
+    throw 'not an error object';
+  },
+  { virtual: true },
+);
+
 // Both the mocked package's real exports (CogniPipeError, error codes) and the
 // module under test must be loaded via dynamic import, AFTER the mock is
 // registered above — a static `import` here would race the mock, exactly like
@@ -627,5 +643,25 @@ describe('cognipipe run output file links', () => {
     await symlink('a.json', join(dir, 'b.json'));
 
     await expect(run(['workflow.yaml', '--output-file', join(dir, 'a.json')])).resolves.toBe(1);
+  });
+});
+
+describe('cognipipe run import failures', () => {
+  it.each([
+    ['@cognipipe/node-fake-broken', 'boom while loading'],
+    ['@cognipipe/node-fake-throws-string', 'not an Error'],
+  ])('prints why %s could not be imported', async (uses, reason) => {
+    mockParseFile.mockResolvedValue({});
+    mockValidate.mockReturnValue(makeConfig([{ name: 'step-1', uses }]));
+    mockRun.mockResolvedValue(makeExecutionResult());
+
+    await run(['workflow.yaml']);
+
+    const logged = errorSpy.mock.calls.flat().join('\n');
+    expect(logged).toContain(`Could not import "${uses}"`);
+    expect(logged).toContain(reason);
+    // The reason comes from outside the CLI, so it is bounded.
+    expect(logged.length).toBeLessThan(700);
+    expect(mockRegister).not.toHaveBeenCalled();
   });
 });

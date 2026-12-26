@@ -19,6 +19,8 @@ import {
   isOutcomeUnknown,
   excerpt,
   MAX_ERROR_TEXT_CHARS,
+  describeReceived,
+  sanitizeCause,
 } from '@cognipipe/core';
 import type { NodeConstructor } from '@cognipipe/core';
 import { formatForConsole, toStrictJson } from '../output/json.js';
@@ -31,22 +33,21 @@ import { formatForConsole, toStrictJson } from '../output/json.js';
  *   2. Iterate every export — find the class with `cogniNodeMeta.type === packageName`
  *   3. Register that class with the registry
  *
- * If a package cannot be imported (not installed), it is silently skipped.
- * `WorkflowExecutor.run()` performs its own upfront pass over every step's `uses`
- * and throws `NODE_NOT_REGISTERED` with a clear, actionable message before any
- * step executes — so a missing package is never a silent failure, it's just not
- * this function's job to report it.
+ * If a package cannot be imported, the reason is printed and the package is skipped.
+ * `WorkflowExecutor.run()` then performs its own upfront pass over every step's `uses`
+ * and throws `NODE_NOT_REGISTERED` before any step executes.
  *
- * @throws Never — import failures are swallowed, not re-thrown.
+ * @throws Never — import failures are reported, not re-thrown.
  */
 async function discoverAndRegisterNodes(uses: string[], registry: NodeRegistry): Promise<void> {
   for (const packageName of uses) {
     let mod: Record<string, unknown>;
     try {
       mod = (await import(packageName)) as Record<string, unknown>;
-    } catch {
-      // Package not installed — NodeRegistry.instantiate() will throw NODE_NOT_REGISTERED
-      // with a clear error during the executor's upfront validation pass.
+    } catch (err) {
+      // Not installed, or it threw while loading. Only this message can tell the two apart.
+      const reason = sanitizeCause(err)?.message ?? 'a value that is not an Error was thrown';
+      console.error(`⚠️  Could not import "${String(describeReceived(packageName))}": ${reason}`);
       continue;
     }
 

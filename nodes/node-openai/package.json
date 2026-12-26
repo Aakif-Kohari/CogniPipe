@@ -20,6 +20,16 @@
         "types": "./dist/cjs/index.d.ts",
         "default": "./dist/cjs/index.js"
       }
+    },
+    "./embedding": {
+      "import": {
+        "types": "./dist/embedding.d.ts",
+        "default": "./dist/embedding.js"
+      },
+      "require": {
+        "types": "./dist/cjs/embedding.d.ts",
+        "default": "./dist/cjs/embedding.js"
+      }
     }
   },
   "scripts": {

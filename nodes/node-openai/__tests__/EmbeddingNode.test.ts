@@ -309,10 +309,10 @@ describe('EmbeddingNode', () => {
     });
   });
 
-  it('exposes cogniNodeMeta.type as @cognipipe/node-openai-embedding', () => {
+  it('exposes cogniNodeMeta.type as @cognipipe/node-openai/embedding', () => {
     expect(
       (EmbeddingNode as unknown as { cogniNodeMeta?: { type: string } }).cogniNodeMeta?.type,
-    ).toBe('@cognipipe/node-openai-embedding');
+    ).toBe('@cognipipe/node-openai/embedding');
   });
 
   it('throws CogniPipeError(STEP_EXECUTION_FAILED) with a stringified message on a non-Error fetch rejection', async () => {
