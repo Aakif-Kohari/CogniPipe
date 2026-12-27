@@ -188,15 +188,15 @@ external text in an error, follow the
 The packages in `nodes/` as of 26 December 2026. "Private" means implemented in the repository but
 not published to npm.
 
-| Package                                                                                                        | Status            | Actions or purpose                                                       |
-| -------------------------------------------------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------ |
-| [`@cognipipe/node-anthropic`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-anthropic#readme) | Private           | Anthropic Claude messages                                                |
-| [`@cognipipe/node-discord`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-discord#readme)     | Private           | Discord webhook messages and embeds                                      |
-| [`@cognipipe/node-github`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-github#readme)       | Private           | `list-issues`, `get-pr`, `create-comment`, `create-issue`, `close-issue` |
-| [`@cognipipe/node-http`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-http#readme)           | Published (0.2.4) | HTTP requests: GET, POST, PUT, PATCH, DELETE                             |
-| [`@cognipipe/node-openai`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-openai#readme)       | Private           | OpenAI chat completions and embeddings (see below)                       |
-| [`@cognipipe/node-slack`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-slack#readme)         | Private           | `postMessage`, `postToThread`                                            |
-| [`@cognipipe/node-transform`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-transform#readme) | Private           | `pick`, `parseCsv`, `template`                                           |
+| Package                                                                                                        | Status    | Actions or purpose                                                       |
+| -------------------------------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------ |
+| [`@cognipipe/node-anthropic`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-anthropic#readme) | Private   | Anthropic Claude messages                                                |
+| [`@cognipipe/node-discord`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-discord#readme)     | Private   | Discord webhook messages and embeds                                      |
+| [`@cognipipe/node-github`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-github#readme)       | Private   | `list-issues`, `get-pr`, `create-comment`, `create-issue`, `close-issue` |
+| [`@cognipipe/node-http`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-http#readme)           | Published | HTTP requests: GET, POST, PUT, PATCH, DELETE                             |
+| [`@cognipipe/node-openai`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-openai#readme)       | Private   | OpenAI chat completions and embeddings (see below)                       |
+| [`@cognipipe/node-slack`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-slack#readme)         | Private   | `postMessage`, `postToThread`                                            |
+| [`@cognipipe/node-transform`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-transform#readme) | Private   | `pick`, `parseCsv`, `template`                                           |
 
 `node-openai` has a second node for embeddings. A step reaches it with
 `uses: '@cognipipe/node-openai/embedding'`. Each package README documents its config and output.

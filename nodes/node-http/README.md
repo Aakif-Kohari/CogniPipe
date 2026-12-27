@@ -135,7 +135,25 @@ config:
   captureSetCookie: true
 ```
 
-> **Warning: cookie values are secrets.** They often hold session tokens. A step's output is stored in the workflow context and printed by `cognipipe run --verbose`, so it can end up in a terminal or CI log. Enable this only when a later step needs the cookies.
+> **Warning: cookie values are secrets.** They often hold session tokens. A step's output is stored in the workflow context, and `cognipipe run --verbose` prints it. Anything that uses the whole result also includes every captured cookie: a workflow `outputs:` entry such as `from: steps.login.output` is printed even without `--verbose` and saved by `--output-file`, and `{{ steps.login.output }}` copies it into a later step. Enable this only when a later step needs the cookies, and export single fields, such as `steps.login.output.status`. Check existing `outputs:` entries and templates before you turn it on.
+
+To send a cookie back, pick it by position in a later step's `Cookie` header:
+
+```yaml
+- name: profile
+  uses: '@cognipipe/node-http'
+  dependsOn: ['login']
+  config:
+    url: 'https://api.example.com/me'
+    headers:
+      Cookie: '{{ steps.login.output.setCookie[0] }}'
+```
+
+- Each entry is the full `Set-Cookie` value, so attributes such as `Path=/` are sent too. Most servers ignore them.
+- The order is the server's. Check which position holds the cookie you need.
+- `{{ steps.login.output.setCookie }}` without a position inserts a JSON array, which is not a valid `Cookie` header.
+- If there is no cookie at that position, the step fails before sending anything.
+- After a redirect, the cookies come from the final response, which may be a different host from `url`.
 
 This option does not change `headers`. A response with a single cookie already exposes it as `headers['set-cookie']` in the output, even when `captureSetCookie` is `false`.
 

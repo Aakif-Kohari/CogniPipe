@@ -114,6 +114,7 @@ export interface HttpNodeOutput extends NodeOutput {
   /**
    * Every Set-Cookie header value, in order. Present only when `captureSetCookie` is true.
    * These values are credentials — they are stored in the workflow context and printed by `cognipipe run --verbose`.
+   * A workflow output or template that uses the whole step result includes them too.
    */
   setCookie?: string[];
 }
