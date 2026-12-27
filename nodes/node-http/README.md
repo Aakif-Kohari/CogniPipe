@@ -43,6 +43,15 @@ steps:
 
 ## Configuration
 
+| Option             | Type                                              | Default  | Description                                          |
+| ------------------ | ------------------------------------------------- | -------- | ---------------------------------------------------- |
+| `url`              | `string`                                          | required | Target HTTP or HTTPS URL.                            |
+| `method`           | `'GET' \| 'POST' \| 'PUT' \| 'DELETE' \| 'PATCH'` | `'GET'`  | HTTP method.                                         |
+| `headers`          | `Record<string, string>`                          | `{}`     | Request headers.                                     |
+| `body`             | `string`                                          | none     | Request body. Ignored for GET and DELETE.            |
+| `timeout`          | `number`                                          | `30000`  | Timeout in milliseconds (100 to 30,000).             |
+| `captureSetCookie` | `boolean`                                         | `false`  | Also return every `Set-Cookie` value in `setCookie`. |
+
 ### `url` (required)
 
 **Type:** `string`
@@ -111,6 +120,27 @@ config:
   timeout: 10000
 ```
 
+### `captureSetCookie` (optional)
+
+**Type:** `boolean`
+
+**Default:** `false`
+
+When `true`, the output gains `setCookie`: every `Set-Cookie` header value of the final response, in order, or `[]` when there are none. When `false`, the output has no `setCookie` key.
+
+```yaml
+config:
+  url: 'https://api.example.com/login'
+  method: POST
+  captureSetCookie: true
+```
+
+> **Warning: cookie values are secrets.** They often hold session tokens. A step's output is stored in the workflow context and printed by `cognipipe run --verbose`, so it can end up in a terminal or CI log. Enable this only when a later step needs the cookies.
+
+This option does not change `headers`. A response with a single cookie already exposes it as `headers['set-cookie']` in the output, even when `captureSetCookie` is `false`.
+
+Cookies set by an intermediate redirect response (for example a login that answers `302` with `Set-Cookie`) are not collected. Only the final response is read.
+
 ## Redirects
 
 `node-http` resolves redirects itself (`redirect: 'manual'`) so every hop can be checked before a credential or a request body is forwarded to it. `fetch`'s default unconditional following is **not** used.
@@ -158,8 +188,13 @@ interface HttpNodeOutput {
    * otherwise returned as a string.
    */
   body: unknown;
+
+  /** Every Set-Cookie value, in order. Present only when `captureSetCookie` is true. */
+  setCookie?: string[];
 }
 ```
+
+> **`headers['set-cookie']` holds at most one cookie.** `headers` is a plain object, so when a response sends several `Set-Cookie` headers only the last one survives. Use `captureSetCookie: true` and read `setCookie` to get all of them reliably.
 
 ### Example Usage
 
