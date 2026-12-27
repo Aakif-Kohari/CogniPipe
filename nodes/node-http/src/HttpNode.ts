@@ -47,6 +47,11 @@ const HttpNodeConfigSchema = z.object({
   body: z.string().optional(),
   /** Request timeout in milliseconds. Minimum 100ms, maximum 30,000ms. */
   timeout: z.number().int().min(100).max(30_000).default(30_000),
+  /**
+   * When true, the output also carries `setCookie`, every Set-Cookie value of the final response.
+   * Off by default because cookie values are credentials.
+   */
+  captureSetCookie: z.boolean().default(false),
 });
 
 const HttpNodeConfig = defineConfig(HttpNodeConfigSchema);
@@ -99,13 +104,19 @@ export interface HttpNodeOutput extends NodeOutput {
   statusText: string;
   /** true when status is 200–299. */
   ok: boolean;
-  /** Response headers as a plain key-value object. */
+  /** Response headers as a plain key-value object. `set-cookie` holds at most one cookie. */
   headers: Record<string, string>;
   /**
    * Response body. Parsed as JSON when Content-Type contains "application/json",
    * returned as a raw string otherwise.
    */
   body: unknown;
+  /**
+   * Every Set-Cookie header value, in order. Present only when `captureSetCookie` is true.
+   * These values are credentials — they are stored in the workflow context and printed by `cognipipe run --verbose`.
+   * A workflow output or template that uses the whole step result includes them too.
+   */
+  setCookie?: string[];
 }
 
 /** A URL that is safe to echo: a query string (which can carry a token) is never shown. */
@@ -191,6 +202,9 @@ function discardBody(response: Response): void {
  * dropped connection, unreadable response) carries `context.outcomeUnknown: true` because the
  * server may have acted; re-running the step can repeat the write.
  *
+ * Cookies: `captureSetCookie: true` adds `setCookie` to the output with every Set-Cookie value of the
+ * final response (cookies set by intermediate redirect hops are not collected).
+ *
  * @example
  * ```yaml
  * steps:
@@ -205,7 +219,7 @@ function discardBody(response: Response): void {
 @CogniNode({ type: '@cognipipe/node-http', version: '1.0.0' })
 export class HttpNode extends BaseNode {
   async execute(config: NodeConfig, _ctx: IExecutionContext): Promise<HttpNodeOutput> {
-    const { url, method, headers, body, timeout } = HttpNodeConfig.parse(config);
+    const { url, method, headers, body, timeout, captureSetCookie } = HttpNodeConfig.parse(config);
 
     // The policy comes from the operator's environment (COGNIPIPE_ALLOWED_HOSTS), not from the
     // workflow file. Checked before anything is sent; every redirect hop is checked again below.
@@ -412,13 +426,20 @@ export class HttpNode extends BaseNode {
         ? await response.json()
         : await response.text();
 
-      return {
+      const output: HttpNodeOutput = {
         status: response.status,
         statusText: response.statusText,
         ok: response.ok,
         headers: Object.fromEntries(response.headers.entries()),
         body: parsedBody,
       };
+
+      // Added only on request, so the key is absent (not `undefined`) by default.
+      if (captureSetCookie) {
+        output.setCookie = response.headers.getSetCookie();
+      }
+
+      return output;
     } catch (err) {
       // Only for a write whose request went out: the server may have acted even though no usable
       // response came back. (A redirect-policy refusal below is not flagged: the server did answer.)

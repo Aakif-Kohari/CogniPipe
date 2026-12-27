@@ -574,4 +574,90 @@ describe('HttpNode', () => {
       clearTimeoutSpy.mockRestore();
     });
   });
+
+  describe('captureSetCookie', () => {
+    const url = 'https://api.example.com/login';
+
+    // Helper to create a mock Response carrying the given Set-Cookie values
+    function cookieResponse(...cookies: string[]): Response {
+      const headers = new Headers(cookies.map((c): [string, string] => ['set-cookie', c]));
+      headers.set('content-type', 'application/json');
+
+      return {
+        status: 200,
+        statusText: 'OK',
+        ok: true,
+        headers,
+        json: jest.fn(async () => ({})),
+        text: jest.fn(async () => '{}'),
+      } as unknown as Response;
+    }
+
+    async function run(config: Record<string, unknown> = {}): Promise<HttpNodeOutput> {
+      return (await new HttpNode().execute({ url, ...config }, mockContext)) as HttpNodeOutput;
+    }
+
+    it('should return every cookie in order and leave headers unchanged', async () => {
+      mockFetch.mockResolvedValueOnce(cookieResponse('a=1; Path=/', 'b=2; HttpOnly'));
+
+      const output = await run({ captureSetCookie: true });
+
+      expect(output.setCookie).toEqual(['a=1; Path=/', 'b=2; HttpOnly']);
+      expect(output.headers).toEqual({
+        'content-type': 'application/json',
+        'set-cookie': 'b=2; HttpOnly',
+      });
+    });
+
+    it('should return an empty array when the response has no cookies', async () => {
+      mockFetch.mockResolvedValueOnce(cookieResponse());
+
+      const output = await run({ captureSetCookie: true });
+
+      expect(output.setCookie).toEqual([]);
+    });
+
+    it.each([
+      ['omitted', {}],
+      ['false', { captureSetCookie: false }],
+    ])('should not add the setCookie key when the option is %s', async (_label, config) => {
+      mockFetch.mockResolvedValueOnce(cookieResponse('a=1; Path=/', 'b=2; HttpOnly'));
+
+      const output = await run(config);
+
+      expect('setCookie' in output).toBe(false);
+    });
+
+    it('should keep a cookie value containing a comma as a single element', async () => {
+      const cookie = 'a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/';
+      mockFetch.mockResolvedValueOnce(cookieResponse(cookie));
+
+      const output = await run({ captureSetCookie: true });
+
+      expect(output.setCookie).toEqual([cookie]);
+    });
+
+    it('should return only the cookies of the final response after a redirect', async () => {
+      mockFetch
+        .mockResolvedValueOnce({
+          status: 302,
+          headers: new Headers({ location: '/home', 'set-cookie': 'hop=1' }),
+        } as unknown as Response)
+        .mockResolvedValueOnce(cookieResponse('final=2'));
+
+      const output = await run({ captureSetCookie: true });
+
+      expect(output.setCookie).toEqual(['final=2']);
+    });
+
+    it('should throw NODE_CONFIG_INVALID when captureSetCookie is not a boolean', async () => {
+      expect.assertions(2);
+      try {
+        await run({ captureSetCookie: 'yes' });
+      } catch (err) {
+        expect(isCogniPipeError(err)).toBe(true);
+        expect((err as CogniPipeError).code).toBe(COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID);
+      }
+    });
+  });
 });
