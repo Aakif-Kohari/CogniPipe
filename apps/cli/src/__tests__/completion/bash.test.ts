@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { renderBashCompletion } from '../../completion/bash.ts';
@@ -61,11 +69,15 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-/** Sources a script in real bash, completes the last word and returns COMPREPLY. */
+/**
+ * Sources a script in real bash, completes the last word and returns COMPREPLY.
+ * This checks the candidate text only; pressTab checks what readline inserts.
+ */
 function complete(source: string, ...words: string[]): string[] {
   const file = join(dir, 'completion.sh');
   writeFileSync(file, source);
-  const quoted = words.map(word => `'${word}'`).join(' ');
+  const quote = (text: string): string => `'${text.replace(/'/g, "'\\''")}'`;
+  const quoted = words.map(quote).join(' ');
   // Readline's word breaks ":" and "=" sit next to their neighbours on the line.
   const line = words.reduce((text, word, i) => {
     const touches = /^[:=]$/.test(word) || /^[:=]$/.test(words[i - 1] ?? '');
@@ -75,7 +87,7 @@ function complete(source: string, ...words: string[]): string[] {
     `source '${file}'`,
     `COMP_WORDS=(${quoted})`,
     `COMP_CWORD=${words.length - 1}`,
-    `COMP_LINE='${line}'`,
+    `COMP_LINE=${quote(line)}`,
     'COMP_POINT=${#COMP_LINE}',
     '_cognipipe',
     'printf "%s\\n" "${COMPREPLY[@]}"',
@@ -83,6 +95,31 @@ function complete(source: string, ...words: string[]): string[] {
   const result = spawnSync('bash', ['-c', body], { encoding: 'utf-8', cwd: dir });
   expect(result.stderr).toBe('');
   return result.stdout.split('\n').filter(Boolean).sort();
+}
+
+/** True for util-linux `script`, which gives bash the terminal readline needs. */
+const hasTerminal = spawnSync('script', ['--version'], { encoding: 'utf-8' }).stdout?.includes(
+  'util-linux',
+);
+const itTerminal = available && hasTerminal ? it : it.skip;
+
+/** Types a line into interactive bash, presses Tab and returns the arguments run. */
+function pressTab(typed: string): string[] {
+  writeFileSync(join(dir, 'completion.sh'), script);
+  const input = [
+    'source ./completion.sh',
+    'cognipipe() { printf \'%s\\n\' "$@" > args.txt; }',
+    `${typed}\t`,
+    'exit',
+    '',
+  ].join('\n');
+  spawnSync('script', ['-qec', 'bash --norc --noprofile -i', '/dev/null'], {
+    cwd: dir,
+    input,
+    timeout: 10_000,
+    env: { ...process.env, HOME: dir, INPUTRC: '/dev/null', HISTFILE: '/dev/null' },
+  });
+  return readFileSync(join(dir, 'args.txt'), 'utf-8').split('\n').filter(Boolean);
 }
 
 describe('renderBashCompletion', () => {
@@ -164,6 +201,46 @@ describe('renderBashCompletion', () => {
     for (const typed of ['literal\\\\n', '"literal\\n', '"literal\\\\n']) {
       expect(complete(script, 'cognipipe', 'run', typed)).toEqual(['literal\\name.yaml']);
     }
+  });
+
+  itBash('follows quotes through the whole word', () => {
+    mkdirSync(join(dir, 'x:y'));
+    writeFileSync(join(dir, 'x:y', 'a.yaml'), '');
+    writeFileSync(join(dir, 'xy.yaml'), '');
+    writeFileSync(join(dir, "it's.yaml"), '');
+
+    expect(complete(script, 'cognipipe', 'run', '"x"y')).toEqual(['xy.yaml']);
+    // Readline keeps what precedes an open quote or an unquoted ":".
+    expect(complete(script, 'cognipipe', 'run', 'x"y')).toEqual(['y.yaml']);
+    expect(complete(script, 'cognipipe', 'run', '"x":y/')).toEqual(['y/a.yaml']);
+    expect(complete(script, 'cognipipe', 'run', "it\\'s")).toEqual(["it's.yaml"]);
+    expect(complete(script, 'cognipipe', 'run', "$'x:")).toEqual(['x:y']);
+  });
+
+  itBash('offers a broken link whose name has a backslash', () => {
+    symlinkSync(join(dir, 'missing'), join(dir, 'broken\\link.yaml'));
+
+    expect(complete(script, 'cognipipe', 'run', 'broken\\\\')).toEqual(['broken\\link.yaml']);
+  });
+
+  itTerminal.each([
+    ['cognipipe run lit', 'literal\\name.yaml'],
+    ['cognipipe run "lit', 'literal\\name.yaml'],
+    ["cognipipe run it\\'s", "it's.yaml"],
+    ['cognipipe run x"y', 'xy.yaml'],
+    ['cognipipe run "my dir"/f', 'my dir/flow.yaml'],
+    ['cognipipe run "x":y/', 'x:y/a.yaml'],
+    ["cognipipe run $'my dir/f", 'my dir/flow.yaml'],
+    ['cognipipe run --output-file=x:y/', '--output-file=x:y/a.yaml'],
+  ])('inserts the right word when Tab is pressed after %s', (typed, expected) => {
+    mkdirSync(join(dir, 'x:y'));
+    mkdirSync(join(dir, 'my dir'));
+    for (const file of ['x:y/a.yaml', 'my dir/flow.yaml', 'literal\\name.yaml']) {
+      writeFileSync(join(dir, file), '');
+    }
+    writeFileSync(join(dir, typed.includes("\\'") ? "it's.yaml" : 'xy.yaml'), '');
+
+    expect(pressTab(typed)).toEqual(['run', expected]);
   });
 
   itBash('keeps command paths apart when names contain ":"', () => {
