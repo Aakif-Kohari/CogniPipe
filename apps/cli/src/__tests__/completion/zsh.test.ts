@@ -112,6 +112,24 @@ describe('renderZshCompletion', () => {
     expect(source).toContain('\n        db:migrate|dbm)\n');
   });
 
+  it('gives every command path its own function', () => {
+    const leaf = { description: '', options: [], commands: [], takesFile: false };
+    const parent = (name: string) => ({ ...leaf, name, commands: [{ ...leaf, name: 'up' }] });
+    const source = renderZshCompletion({
+      ...leaf,
+      name: 'cognipipe',
+      commands: [
+        ...['db:migrate', 'db-migrate', 'a__b'].map(parent),
+        { ...leaf, name: 'a', commands: [parent('b')] },
+      ],
+    });
+    const names = [...source.matchAll(/^(\S+)\(\) \{$/gm)].map(match => match[1]);
+
+    expect(names).toHaveLength(new Set(names).size);
+    expect(names).toContain('_cognipipe__db_3amigrate');
+    expect(names).toContain('_cognipipe__a_5f_5fb');
+  });
+
   it('leaves out a choice that a shell would expand', () => {
     const source = renderZshCompletion(fabricatedSpec('demo', ['npm'], '/tmp/marker'));
 

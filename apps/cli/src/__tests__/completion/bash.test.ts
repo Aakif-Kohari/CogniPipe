@@ -148,7 +148,7 @@ describe('renderBashCompletion', () => {
     writeFileSync(join(dir, 'x:y', 'a.yaml'), '');
 
     expect(complete(script, 'cognipipe', 'run', 'x:y/a')).toEqual(['y/a.yaml']);
-    expect(complete(script, 'cognipipe', 'run', 'x\\\\:y/a')).toEqual(['x:y/a.yaml']);
+    expect(complete(script, 'cognipipe', 'run', 'x\\:y/a')).toEqual(['x:y/a.yaml']);
   });
 
   itBash('matches file names typed with a backslash or an opening quote', () => {
@@ -156,6 +156,29 @@ describe('renderBashCompletion', () => {
 
     expect(complete(script, 'cognipipe', 'run', 'my\\ f')).toEqual(['my flow.yaml']);
     expect(complete(script, 'cognipipe', 'run', '"my f')).toEqual(['my flow.yaml']);
+  });
+
+  itBash('keeps a literal backslash in a file name', () => {
+    writeFileSync(join(dir, 'literal\\name.yaml'), '');
+
+    for (const typed of ['literal\\\\n', '"literal\\n', '"literal\\\\n']) {
+      expect(complete(script, 'cognipipe', 'run', typed)).toEqual(['literal\\name.yaml']);
+    }
+  });
+
+  itBash('keeps command paths apart when names contain ":"', () => {
+    const leaf = { description: '', options: [], commands: [], takesFile: false };
+    const source = renderBashCompletion({
+      ...leaf,
+      name: 'cognipipe',
+      commands: [
+        { ...leaf, name: 'a:b', commands: [{ ...leaf, name: 'c', argChoices: ['first'] }] },
+        { ...leaf, name: 'a', commands: [{ ...leaf, name: 'b:c', argChoices: ['second'] }] },
+      ],
+    });
+
+    expect(complete(source, 'cognipipe', 'a:b', 'c', '')).toEqual(['first']);
+    expect(complete(source, 'cognipipe', 'a', 'b:c', '')).toEqual(['second']);
   });
 
   it('switches on filename quoting on bash 3.2, which has no compopt', () => {

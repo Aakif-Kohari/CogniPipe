@@ -80,7 +80,7 @@ outputs:
 
 ### bash
 
-Use `eval` rather than `source <(...)`, which loads nothing in bash 3.2 (the version macOS ships). On macOS, a login shell reads `~/.bash_profile`, so add the line there.
+The `eval` line below works in every bash version. In bash 4 or newer, `source <(cognipipe completion bash)` works too, but in bash 3.2 (the version macOS ships) it loads nothing. On macOS, a login shell reads `~/.bash_profile`, so add the line there.
 
 ```bash
 # Either load it in every new shell:

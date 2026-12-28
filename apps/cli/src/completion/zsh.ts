@@ -64,9 +64,15 @@ function renderArguments(flags: string, specs: readonly string[], indent: string
   ];
 }
 
-/** The name of the function that completes a command that has subcommands. */
+/**
+ * The name of the function that completes a command that has subcommands.
+ * Every character outside letters, digits and "-" (including "_") is written as
+ * "_" and its hex code, so different command paths never share a name.
+ */
 function functionName(path: readonly string[]): string {
-  return `_${path.map(part => part.replace(/[^A-Za-z0-9_-]/g, '-')).join('__')}`;
+  const encode = (part: string): string =>
+    part.replace(/[^A-Za-z0-9-]/g, char => `_${char.charCodeAt(0).toString(16).padStart(2, '0')}`);
+  return `_${path.map(encode).join('__')}`;
 }
 
 /** One `case $words[1]` branch for a subcommand. */
