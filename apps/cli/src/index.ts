@@ -13,6 +13,7 @@ import { Command } from 'commander';
 import { realpathSync } from 'node:fs';
 import { createTestCommand } from './commands/test.js';
 import { createRunCommand } from './commands/run.js';
+import { createCompletionCommand } from './commands/completion.js';
 
 const localRequire = createRequire(import.meta.url);
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -30,6 +31,7 @@ program
 
 program.addCommand(createTestCommand());
 program.addCommand(createRunCommand());
+program.addCommand(createCompletionCommand(() => program));
 
 // Only call parse() when executed directly — not when imported in tests.
 // import.meta.url !== process.argv[1] guards against double-parse in jest.
