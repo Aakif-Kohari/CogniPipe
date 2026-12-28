@@ -1,5 +1,11 @@
 # cognipipe
 
+## 0.4.0
+
+### Minor Changes
+
+- 848cbc9: Add `cognipipe completion <bash|zsh>`, which prints a shell completion script. Press Tab to complete subcommands, options, option choices and workflow file names.
+
 ## 0.3.1
 
 ### Patch Changes
