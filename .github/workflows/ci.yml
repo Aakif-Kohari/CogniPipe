@@ -98,6 +98,11 @@ jobs:
           cache: 'pnpm'
       - run: pnpm install --frozen-lockfile
 
+      # The zsh completion tests skip themselves when zsh is missing.
+      - name: Install zsh
+        run: |
+          command -v zsh || (sudo apt-get update && sudo apt-get install -y zsh)
+
       - name: Run tests
         run: |
           TEST_FILES=$(find . -name "*.test.ts" \

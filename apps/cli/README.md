@@ -19,9 +19,10 @@ cognipipe test workflow.yaml            # validate only — never executes a nod
 cognipipe run workflow.yaml             # execute the workflow
 cognipipe run workflow.yaml --verbose   # also print each step's result
 cognipipe run workflow.yaml --output-file result.json   # also save the outputs as JSON
+cognipipe completion bash               # print a shell completion script (bash or zsh)
 ```
 
-Both commands exit `0` on success and `1` on any error.
+`run` and `test` exit `0` on success and `1` on any error.
 
 ### Example workflow
 
@@ -72,6 +73,54 @@ outputs:
 ```
 
 `cognipipe run` prints them under `Outputs:`. Everything declared there goes to your terminal or CI log, so do not declare secrets. `--output-file` also writes them to a file, which only its owner can read on Linux and macOS (Windows applies the folder's permissions). It needs write access to the file's folder. It fails, and keeps any previous file, if a value cannot be written as JSON without losing data. As usual in JSON, `undefined` properties, symbol keys and non-enumerable properties are left out, and `-0` is written as `0`. An object with a `toJSON()` method is written as whatever that method returns. If the path leads to the command's own stdout or stderr, such as `/dev/stdout`, the JSON is added to that stream.
+
+## Shell completion
+
+`cognipipe completion <bash|zsh>` prints a completion script for subcommands, options, option choices and workflow file names. The script is built from the CLI itself; regenerate it after upgrading. These steps need `cognipipe` on your `PATH` (a global install).
+
+### bash
+
+The `eval` line below works in every bash version. In bash 4 or newer, `source <(cognipipe completion bash)` works too, but in bash 3.2 (the version macOS ships) it loads nothing. On macOS, a login shell reads `~/.bash_profile`, so add the line there.
+
+```bash
+# Either load it in every new shell:
+echo 'eval "$(cognipipe completion bash)"' >> ~/.bashrc
+
+# Or save it where the bash-completion package finds it (requires that package):
+mkdir -p ~/.local/share/bash-completion/completions
+cognipipe completion bash > ~/.local/share/bash-completion/completions/cognipipe
+```
+
+### zsh
+
+Both methods need zsh's completion system, so `~/.zshrc` must run `compinit`. If it does not already, add this line:
+
+```zsh
+autoload -Uz compinit && compinit
+```
+
+Then either load the script in every new shell, by adding this line to `~/.zshrc` **after** `compinit`:
+
+```zsh
+source <(cognipipe completion zsh)
+```
+
+Or save it to a directory on `$fpath`:
+
+```zsh
+cognipipe completion zsh > "${fpath[1]}/_cognipipe"
+```
+
+If `${fpath[1]}` is not writable, use a directory of your own:
+
+```zsh
+mkdir -p ~/.zfunc
+cognipipe completion zsh > ~/.zfunc/_cognipipe
+```
+
+and add `fpath=(~/.zfunc $fpath)` to `~/.zshrc` **before** `compinit`.
+
+Restart your shell afterwards.
 
 ## Nodes
 
