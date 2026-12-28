@@ -66,10 +66,17 @@ function complete(source: string, ...words: string[]): string[] {
   const file = join(dir, 'completion.sh');
   writeFileSync(file, source);
   const quoted = words.map(word => `'${word}'`).join(' ');
+  // Readline's word breaks ":" and "=" sit next to their neighbours on the line.
+  const line = words.reduce((text, word, i) => {
+    const touches = /^[:=]$/.test(word) || /^[:=]$/.test(words[i - 1] ?? '');
+    return i === 0 ? word : `${text}${touches ? '' : ' '}${word}`;
+  }, '');
   const body = [
     `source '${file}'`,
     `COMP_WORDS=(${quoted})`,
     `COMP_CWORD=${words.length - 1}`,
+    `COMP_LINE='${line}'`,
+    'COMP_POINT=${#COMP_LINE}',
     '_cognipipe',
     'printf "%s\\n" "${COMPREPLY[@]}"',
   ].join('\n');
@@ -121,6 +128,71 @@ describe('renderBashCompletion', () => {
     expect(complete(source, 'cognipipe', 'init', '-p', '')).toEqual(['npm', 'pnpm']);
     expect(complete(source, 'cognipipe', 'init', '--package-manager', '=', 'p')).toEqual(['pnpm']);
     expect(complete(source, 'cognipipe', 'init', '--label', '')).toEqual([]);
+  });
+
+  itBash('rebuilds words that bash split at ":" and "="', () => {
+    for (const folder of ['x:y', 'k=v']) {
+      mkdirSync(join(dir, folder));
+      writeFileSync(join(dir, folder, 'a.yaml'), '');
+    }
+
+    // Only the text after the last break is returned: readline keeps the rest.
+    expect(complete(script, 'cognipipe', 'run', 'x', ':', 'y/a')).toEqual(['y/a.yaml']);
+    expect(complete(script, 'cognipipe', 'run', 'k', '=', 'v/')).toEqual(['v/a.yaml']);
+    expect(complete(script, 'cognipipe', 'run', '--output-file', '=', 'x', ':')).toEqual(['y']);
+  });
+
+  itBash('strips the typed prefix when bash did not split the word', () => {
+    // bash 3.2 keeps "x:y/a" in one COMP_WORDS entry, but readline still breaks at ":".
+    mkdirSync(join(dir, 'x:y'));
+    writeFileSync(join(dir, 'x:y', 'a.yaml'), '');
+
+    expect(complete(script, 'cognipipe', 'run', 'x:y/a')).toEqual(['y/a.yaml']);
+    expect(complete(script, 'cognipipe', 'run', 'x\\\\:y/a')).toEqual(['x:y/a.yaml']);
+  });
+
+  itBash('matches file names typed with a backslash or an opening quote', () => {
+    writeFileSync(join(dir, 'my flow.yaml'), '');
+
+    expect(complete(script, 'cognipipe', 'run', 'my\\ f')).toEqual(['my flow.yaml']);
+    expect(complete(script, 'cognipipe', 'run', '"my f')).toEqual(['my flow.yaml']);
+  });
+
+  it('switches on filename quoting on bash 3.2, which has no compopt', () => {
+    expect(script).toContain('|| compgen -f /non-existing-dir/');
+  });
+
+  itBash('completes nested commands, aliases and argument choices', () => {
+    const leaf = { description: '', options: [], commands: [], takesFile: false };
+    const format = { flags: ['--format'], description: '', takesValue: true, choices: ['json'] };
+    const profile = { flags: ['--profile'], description: '', takesValue: true };
+    const source = renderBashCompletion({
+      ...leaf,
+      name: 'cognipipe',
+      commands: [
+        {
+          ...leaf,
+          name: 'config',
+          aliases: ['cfg'],
+          options: [profile],
+          commands: [
+            { ...leaf, name: 'get', options: [format] },
+            { ...leaf, name: 'use', argChoices: ['dev', 'prod'] },
+          ],
+        },
+      ],
+    });
+
+    expect(complete(source, 'cognipipe', 'config', '')).toEqual(['get', 'use']);
+    expect(complete(source, 'cognipipe', 'config', 'get', '--')).toEqual(['--format']);
+    expect(complete(source, 'cognipipe', 'cfg', 'get', '--format', '')).toEqual(['json']);
+    expect(complete(source, 'cognipipe', 'config', '--profile', 'get', '')).toEqual(['get', 'use']);
+    expect(complete(source, 'cognipipe', 'config', 'use', '')).toEqual(['dev', 'prod']);
+  });
+
+  itBash('completes the shell names and the commands help can describe', () => {
+    expect(complete(script, 'cognipipe', 'completion', '')).toEqual(['bash', 'zsh']);
+    expect(complete(script, 'cognipipe', 'help', '')).toEqual(['completion', 'run', 'test']);
   });
 
   itBash('never executes text from descriptions or choices', () => {

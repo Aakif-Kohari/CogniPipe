@@ -18,12 +18,21 @@ function escapeZshDescription(text: string): string {
     .replace(/'/g, "'\\''");
 }
 
+/** Escapes a word for a value list or a `_describe` entry, where `:` is a separator. */
+function escapeZshWord(word: string): string {
+  return word.replace(/[\\:]/g, '\\$&');
+}
+
+/** A `(a b c)` value list; unsafe words are left out. */
+function wordList(words: readonly string[]): string {
+  return `(${words.filter(isSafeWord).map(escapeZshWord).join(' ')})`;
+}
+
 /** The `:label:action` part of an option that takes a value. */
 function renderValue(option: OptionSpec, flags: readonly string[]): string {
   const label = flags.slice(-1).join('').replace(/^-+/, '');
   if (option.choices !== undefined) {
-    const choices = option.choices.filter(isSafeWord).map(choice => choice.replace(/:/g, '\\:'));
-    return `:${label}:(${choices.join(' ')})`;
+    return `:${label}:${wordList(option.choices)}`;
   }
   return /file|path|dir/i.test(label) ? `:${label}:_files` : `:${label}:`;
 }
@@ -55,23 +64,68 @@ function renderArguments(flags: string, specs: readonly string[], indent: string
   ];
 }
 
+/** The name of the function that completes a command that has subcommands. */
+function functionName(path: readonly string[]): string {
+  return `_${path.map(part => part.replace(/[^A-Za-z0-9_-]/g, '-')).join('__')}`;
+}
+
 /** One `case $words[1]` branch for a subcommand. */
-function renderBranch(command: CommandSpec, name: string): string[] {
-  const specs = command.options.map(renderOption);
-  if (command.takesFile) {
-    specs.push(`'1:workflow file:_${name}_workflow_files'`);
-  } else if (command.commands.length > 0) {
-    const names = command.commands.map(sub => sub.name).filter(isSafeWord);
-    specs.push(`'1:command:(${names.join(' ')})'`);
+function renderBranch(command: CommandSpec, path: readonly string[]): string[] {
+  const names = [command.name, ...(command.aliases ?? [])].filter(isSafeWord).join('|');
+  let body: string[];
+  if (command.commands.length > 0) {
+    body = [`          ${functionName(path)}`];
+  } else {
+    const specs = command.options.map(renderOption);
+    if (command.argChoices !== undefined) {
+      specs.push(`'1:argument:${wordList(command.argChoices)}'`);
+    } else if (command.takesFile) {
+      specs.push(`'1:workflow file:_${path[0]}_workflow_files'`);
+    }
+    body = renderArguments('', specs, '          ');
   }
-  return [`        ${command.name})`, ...renderArguments('', specs, '          '), '          ;;'];
+  return [`        ${names})`, ...body, '          ;;'];
+}
+
+/** The function for a command with subcommands, followed by those of its children. */
+function renderFunction(command: CommandSpec, path: readonly string[]): string[] {
+  const commands = command.commands.filter(sub => isSafeWord(sub.name));
+  const specs = [...command.options.map(renderOption), "'1:command:->command'", "'*::arg:->args'"];
+
+  return [
+    `${functionName(path)}() {`,
+    '  local curcontext="$curcontext" state line',
+    '  typeset -A opt_args',
+    '  local -a subcommands',
+    '  subcommands=(',
+    ...commands.map(
+      sub => `    '${escapeZshWord(sub.name)}:${escapeZshDescription(sub.description)}'`,
+    ),
+    '  )',
+    '',
+    ...renderArguments('-C ', specs, '  '),
+    '',
+    '  case $state in',
+    '    command)',
+    `      _describe -t commands '${path.join(' ')} command' subcommands`,
+    '      ;;',
+    '    args)',
+    '      case $words[1] in',
+    ...commands.flatMap(sub => renderBranch(sub, [...path, sub.name])),
+    '      esac',
+    '      ;;',
+    '  esac',
+    '}',
+    '',
+    ...commands
+      .filter(sub => sub.commands.length > 0)
+      .flatMap(sub => renderFunction(sub, [...path, sub.name])),
+  ];
 }
 
 /** Renders a complete zsh completion script from a CommandSpec. */
 export function renderZshCompletion(spec: CommandSpec): string {
   const name = spec.name;
-  const commands = spec.commands.filter(command => isSafeWord(command.name));
-  const rootSpecs = [...spec.options.map(renderOption), "'1:command:->command'", "'*::arg:->args'"];
 
   return [
     `#compdef ${name}`,
@@ -82,30 +136,7 @@ export function renderZshCompletion(spec: CommandSpec): string {
     `  _path_files -g '*.(yaml|yml|json)(-.) *(-/)'`,
     '}',
     '',
-    `_${name}() {`,
-    '  local curcontext="$curcontext" state line',
-    '  typeset -A opt_args',
-    '  local -a subcommands',
-    '  subcommands=(',
-    ...commands.map(
-      command => `    '${command.name}:${escapeZshDescription(command.description)}'`,
-    ),
-    '  )',
-    '',
-    ...renderArguments('-C ', rootSpecs, '  '),
-    '',
-    '  case $state in',
-    '    command)',
-    `      _describe -t commands '${name} command' subcommands`,
-    '      ;;',
-    '    args)',
-    '      case $words[1] in',
-    ...commands.flatMap(command => renderBranch(command, name)),
-    '      esac',
-    '      ;;',
-    '  esac',
-    '}',
-    '',
+    ...renderFunction(spec, [name]),
     '# Autoloaded from $fpath: run now. Sourced: register, if compinit has run.',
     `if [ "$funcstack[1]" = "_${name}" ]; then`,
     `  _${name} "$@"`,

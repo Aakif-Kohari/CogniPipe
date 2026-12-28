@@ -29,6 +29,18 @@ describe('buildCommandSpec', () => {
     );
   });
 
+  it('captures the choices of the completion argument and of help', () => {
+    expect(find('completion')?.argChoices).toEqual(['bash', 'zsh']);
+    expect(find('help')?.argChoices).toEqual(program.commands.map(c => c.name()));
+  });
+
+  it('captures aliases', () => {
+    const demo = new Command('demo');
+    demo.command('install').alias('i');
+
+    expect(buildCommandSpec(demo).commands[0]?.aliases).toEqual(['i']);
+  });
+
   it('captures choices and skips hidden commands and options', () => {
     const demo = new Command('demo')
       .addOption(

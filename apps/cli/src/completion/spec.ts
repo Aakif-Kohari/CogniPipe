@@ -25,6 +25,10 @@ export interface CommandSpec {
   description: string;
   options: OptionSpec[];
   commands: CommandSpec[];
+  /** Other names the command answers to. */
+  aliases?: string[];
+  /** Allowed values of the first positional argument, when it declares choices. */
+  argChoices?: readonly string[];
   /** True when a positional argument name suggests a file, e.g. <workflow-file>. */
   takesFile: boolean;
 }
@@ -60,11 +64,26 @@ function buildOptionSpec(option: Option): OptionSpec {
  */
 export function buildCommandSpec(program: Command): CommandSpec {
   const help = program.createHelp();
-  return {
+  const spec: CommandSpec = {
     name: program.name(),
     description: program.description(),
     options: help.visibleOptions(program).map(buildOptionSpec),
     commands: help.visibleCommands(program).map(buildCommandSpec),
     takesFile: program.registeredArguments.some(argument => /file|path/i.test(argument.name())),
   };
+  if (program.aliases().length > 0) {
+    spec.aliases = [...program.aliases()];
+  }
+  const choices = program.registeredArguments[0]?.argChoices;
+  if (choices !== undefined) {
+    spec.argChoices = [...choices];
+  }
+  // `help <command>` takes the name of one of its sibling commands.
+  const helpCommand = spec.commands.find(command => command.name === 'help');
+  if (helpCommand !== undefined) {
+    helpCommand.argChoices = spec.commands
+      .filter(command => command !== helpCommand)
+      .map(command => command.name);
+  }
+  return spec;
 }

@@ -4,7 +4,7 @@
  * Implements `cognipipe completion <bash|zsh>`: prints a completion script,
  * generated from the live Commander program, to stdout.
  */
-import { Command } from 'commander';
+import { Argument, Command } from 'commander';
 import { renderBashCompletion } from '../completion/bash.js';
 import { buildCommandSpec } from '../completion/spec.js';
 import { renderZshCompletion } from '../completion/zsh.js';
@@ -19,9 +19,15 @@ const RENDERERS = new Map([
  * this module does not import src/index.ts, which would be a circular import.
  */
 export function createCompletionCommand(getProgram: () => Command): Command {
+  // choices() lets completion offer the shell names. argParser() then replaces
+  // Commander's own validation, so the action below reports unsupported shells.
+  const shellArgument = new Argument('[shell]', 'bash or zsh')
+    .choices([...RENDERERS.keys()])
+    .argParser((value: string) => value);
+
   return new Command('completion')
     .description('Print a shell completion script for bash or zsh')
-    .argument('[shell]', 'bash or zsh')
+    .addArgument(shellArgument)
     .action((shell?: string) => {
       const render = RENDERERS.get(shell ?? '');
       if (render === undefined) {

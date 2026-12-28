@@ -57,6 +57,8 @@ function renderBody(command: CommandSpec, name: string): string[] {
   ];
   if (command.commands.length > 0) {
     lines.push(`      ${replyWith(command.commands.map(sub => sub.name))}`);
+  } else if (command.argChoices !== undefined) {
+    lines.push(`      ${replyWith(command.argChoices)}`);
   } else if (command.takesFile) {
     lines.push(`      _${name}_files workflow`);
   }
@@ -64,16 +66,70 @@ function renderBody(command: CommandSpec, name: string): string[] {
   return lines;
 }
 
+/** A command below the root, with the space-separated path that leads to it. */
+interface Node {
+  command: CommandSpec;
+  parent: string;
+  path: string;
+}
+
+/** Every command below `spec`, depth first. Unsafe names are left out. */
+function descendants(spec: CommandSpec, parent = ''): Node[] {
+  return spec.commands
+    .filter(command => isSafeWord(command.name))
+    .flatMap(command => {
+      const path = parent === '' ? command.name : `${parent} ${command.name}`;
+      return [{ command, parent, path }, ...descendants(command, path)];
+    });
+}
+
+/** `case` patterns for the options, at one command path, that consume a value. */
+function valuePatterns(command: CommandSpec, path: string): string[] {
+  return command.options
+    .filter(option => option.takesValue)
+    .flatMap(option => option.flags.filter(isSafeWord))
+    .map(flag => `'${path}:${flag}'`);
+}
+
+/** The loop that follows the typed words down the command tree into `$path`. */
+function renderWalk(spec: CommandSpec, nodes: readonly Node[]): string[] {
+  const skips = [
+    ...valuePatterns(spec, ''),
+    ...nodes.flatMap(node => valuePatterns(node.command, node.path)),
+  ];
+  const steps = nodes.map(node => {
+    const names = [node.command.name, ...(node.command.aliases ?? [])].filter(isSafeWord);
+    const patterns = names.map(word => `'${node.parent}:${word}'`).join(' | ');
+    return `      ${patterns}) path='${node.path}' ;;`;
+  });
+
+  return [
+    '  # Follow the typed words down the command tree, skipping option values.',
+    '  path=""',
+    '  skip=0',
+    '  for ((i = 1; i < cword; i++)); do',
+    '    word=${words[i]}',
+    '    if ((skip)); then',
+    '      skip=0',
+    '      [[ $word == -* ]] || continue',
+    '    fi',
+    '    case "$path:$word" in',
+    ...(skips.length > 0 ? [`      ${skips.join(' | ')}) skip=1 ;;`] : []),
+    ...steps,
+    '    esac',
+    '  done',
+  ];
+}
+
 /** Renders a complete bash completion script from a CommandSpec. */
 export function renderBashCompletion(spec: CommandSpec): string {
   const name = spec.name;
-  const branches = spec.commands
-    .filter(command => isSafeWord(command.name))
-    .flatMap(command => [
-      `    ${command.name})`,
-      `      # ${escapeBashDescription(command.description)}`,
-      ...renderBody(command, name),
-    ]);
+  const nodes = descendants(spec);
+  const branches = nodes.flatMap(({ command, path }) => [
+    `    ${path.includes(' ') ? `'${path}'` : path})`,
+    `      # ${escapeBashDescription(command.description)}`,
+    ...renderBody(command, name),
+  ]);
 
   return [
     `# bash completion for ${name}`,
@@ -81,10 +137,14 @@ export function renderBashCompletion(spec: CommandSpec): string {
     '',
     '# "workflow" offers *.yaml, *.yml, *.json and directories; "any" offers every file.',
     `_${name}_files() {`,
-    '  local item',
+    '  local item typed=$cur',
     '  COMPREPLY=()',
-    '  # compopt is missing in bash 3.2 and fails outside a live completion.',
-    '  compopt -o filenames 2>/dev/null',
+    '  # Remove the opening quote and backslashes so that the text matches file names.',
+    '  typed=${typed#[\\"\\\']}',
+    '  typed=${typed//\\\\/}',
+    '  # Ask readline to quote the results and to add "/" to directories. bash 3.2',
+    '  # has no compopt; there, calling compgen -f in this shell has the same effect.',
+    '  compopt -o filenames 2>/dev/null || compgen -f /non-existing-dir/ >/dev/null 2>&1',
     '  while IFS= read -r item; do',
     '    if [[ $1 == any || -d ${item/#\\~/$HOME} ]]; then',
     '      COMPREPLY+=("$item")',
@@ -93,39 +153,89 @@ export function renderBashCompletion(spec: CommandSpec): string {
     '        *.yaml | *.yml | *.json) COMPREPLY+=("$item") ;;',
     '      esac',
     '    fi',
-    '  done < <(compgen -f -- "$cur")',
+    '  done < <(compgen -f -- "$typed")',
     '}',
     '',
-    `_${name}() {`,
-    '  local cur prev cmd i',
-    '  COMPREPLY=()',
-    '  cur=${COMP_WORDS[COMP_CWORD]}',
-    '  prev=${COMP_WORDS[COMP_CWORD-1]}',
+    '# Some bash versions also split words at ":" and "=". Rebuild the words as',
+    '# typed, up to the cursor, into $words and $cword.',
+    `_${name}_words() {`,
+    '  local i word joined rest=${COMP_LINE:0:COMP_POINT}',
+    '  words=()',
+    '  cword=0',
+    '  for ((i = 0; i <= COMP_CWORD; i++)); do',
+    '    word=${COMP_WORDS[i]}',
+    '    joined=0',
+    '    if ((i > 0)) && [[ $rest != [[:space:]]* ]]; then',
+    '      joined=1',
+    '    fi',
+    '    rest=${rest#"${rest%%[![:space:]]*}"}',
+    '    if [[ $rest == "$word"* ]]; then',
+    '      rest=${rest#"$word"}',
+    '    else',
+    '      word=$rest',
+    '      rest=""',
+    '    fi',
+    '    if ((joined)); then',
+    '      words[cword]+=$word',
+    '    else',
+    '      words+=("$word")',
+    '      cword=$((${#words[@]} - 1))',
+    '    fi',
+    '  done',
+    '}',
     '',
-    '  # Bash splits --option=value into three words.',
-    '  if [[ $cur == "=" ]]; then',
-    '    cur=""',
-    '  elif [[ $prev == "=" ]]; then',
-    '    prev=${COMP_WORDS[COMP_CWORD-2]}',
+    `_${name}_complete() {`,
+    '  local cur prev path word skip i',
+    '  cur=${words[cword]}',
+    '  prev=${words[cword-1]}',
+    '  if [[ $cur == --*=* ]]; then',
+    '    prev=${cur%%=*}',
+    '    cur=${cur#*=}',
     '  fi',
     '',
-    '  # The subcommand is the first word after the program name that is not an option.',
-    '  cmd=""',
-    '  for ((i = 1; i < COMP_CWORD; i++)); do',
-    '    case ${COMP_WORDS[i]} in',
-    '      -*) ;;',
-    '      *)',
-    '        cmd=${COMP_WORDS[i]}',
-    '        break',
-    '        ;;',
-    '    esac',
-    '  done',
+    ...renderWalk(spec, nodes),
     '',
-    '  case $cmd in',
+    '  case $path in',
     ...branches,
     '    *)',
     ...renderBody(spec, name),
     '  esac',
+    '}',
+    '',
+    '# Readline replaces only the text after the last unquoted ":" or "=". Sets',
+    '# $done_part to what stays on the line, without its backslashes.',
+    `_${name}_done_part() {`,
+    '  local char i value=${token#--*=}',
+    '  done_part=""',
+    '  [[ $value == [\\"\\\']* ]] && return',
+    '  for ((i = ${#token} - 1; i >= 0; i--)); do',
+    '    char=${token:i:1}',
+    '    if [[ $char == [=:] && $COMP_WORDBREAKS == *"$char"* && ${token:0:i} != *\\\\ ]]; then',
+    '      done_part=${token:0:i+1}',
+    '      done_part=${done_part//\\\\/}',
+    '      return',
+    '    fi',
+    '  done',
+    '}',
+    '',
+    `_${name}() {`,
+    '  local words cword token done_part head word i',
+    '  COMPREPLY=()',
+    `  _${name}_words`,
+    `  _${name}_complete`,
+    '',
+    '  token=${words[cword]}',
+    `  _${name}_done_part`,
+    '  head=""',
+    '  if [[ $token == --*=* ]]; then',
+    '    head="${token%%=*}="',
+    '  fi',
+    '  if [[ -n $done_part ]]; then',
+    '    for ((i = 0; i < ${#COMPREPLY[@]}; i++)); do',
+    '      word=$head${COMPREPLY[i]}',
+    '      COMPREPLY[i]=${word#"$done_part"}',
+    '    done',
+    '  fi',
     '}',
     '',
     `complete -F _${name} ${name}`,

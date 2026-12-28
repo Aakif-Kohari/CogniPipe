@@ -80,9 +80,11 @@ outputs:
 
 ### bash
 
+Use `eval` rather than `source <(...)`, which loads nothing in bash 3.2 (the version macOS ships). On macOS, a login shell reads `~/.bash_profile`, so add the line there.
+
 ```bash
 # Either load it in every new shell:
-echo 'source <(cognipipe completion bash)' >> ~/.bashrc
+echo 'eval "$(cognipipe completion bash)"' >> ~/.bashrc
 
 # Or save it where the bash-completion package finds it (requires that package):
 mkdir -p ~/.local/share/bash-completion/completions
@@ -91,16 +93,32 @@ cognipipe completion bash > ~/.local/share/bash-completion/completions/cognipipe
 
 ### zsh
 
-```zsh
-# Either add these lines to ~/.zshrc (skip the first if it already runs compinit):
-autoload -Uz compinit && compinit
-source <(cognipipe completion zsh)
+Both methods need zsh's completion system, so `~/.zshrc` must run `compinit`. If it does not already, add this line:
 
-# Or save it to a directory on $fpath:
+```zsh
+autoload -Uz compinit && compinit
+```
+
+Then either load the script in every new shell, by adding this line to `~/.zshrc` **after** `compinit`:
+
+```zsh
+source <(cognipipe completion zsh)
+```
+
+Or save it to a directory on `$fpath`:
+
+```zsh
 cognipipe completion zsh > "${fpath[1]}/_cognipipe"
 ```
 
-If `${fpath[1]}` is not writable, save the file as `~/.zfunc/_cognipipe` and add `fpath=(~/.zfunc $fpath)` to `~/.zshrc` before `compinit`.
+If `${fpath[1]}` is not writable, use a directory of your own:
+
+```zsh
+mkdir -p ~/.zfunc
+cognipipe completion zsh > ~/.zfunc/_cognipipe
+```
+
+and add `fpath=(~/.zfunc $fpath)` to `~/.zshrc` **before** `compinit`.
 
 Restart your shell afterwards.
 

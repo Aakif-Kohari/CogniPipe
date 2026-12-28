@@ -94,8 +94,29 @@ describe('renderZshCompletion', () => {
       ],
     });
 
-    expect(source).toContain("'1:command:(get)'");
+    expect(source).toContain('\n        config)\n          _cognipipe__config\n');
+    expect(source).toContain('\n_cognipipe__config() {\n');
+    expect(source).toContain("\n    'get:'");
     expect(source).toContain('\n        noop)\n          ;;\n');
+  });
+
+  it('escapes colons in command names and dispatches aliases', () => {
+    const leaf = { description: 'd', options: [], commands: [], takesFile: false };
+    const source = renderZshCompletion({
+      ...leaf,
+      name: 'cognipipe',
+      commands: [{ ...leaf, name: 'db:migrate', aliases: ['dbm'] }],
+    });
+
+    expect(source).toContain("'db\\:migrate:d'");
+    expect(source).toContain('\n        db:migrate|dbm)\n');
+  });
+
+  it('leaves out a choice that a shell would expand', () => {
+    const source = renderZshCompletion(fabricatedSpec('demo', ['npm'], '/tmp/marker'));
+
+    expect(source).toContain(':package-manager:(npm)');
+    expect(source).not.toContain('$(touch');
   });
 
   itZsh('passes zsh -n', () => {
