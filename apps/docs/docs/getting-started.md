@@ -237,6 +237,7 @@ outputs:
 ### `NODE_NOT_REGISTERED`
 
 ```text
+⚠️  Could not import "@cognipipe/node-http": Cannot find package '@cognipipe/node-http' imported from /path/to/project/node_modules/cognipipe/dist/commands/run.js
 ❌ [NODE_NOT_REGISTERED] Step "fetch-fact" uses "@cognipipe/node-http", which is not registered in the NodeRegistry. Using the CLI? Install the package in the same project as cognipipe. Embedding the engine? Register it with registry.register('@cognipipe/node-http', YourNodeClass) before running the workflow.
    Details: {
   "stepName": "fetch-fact",
@@ -244,8 +245,8 @@ outputs:
 }
 ```
 
-The node package is not installed next to the CLI. Follow the first sentence: install the package
-in the same project as `cognipipe`:
+The node package is not installed next to the CLI (your path in the warning will differ). Install
+the package in the same project as `cognipipe`:
 
 ```bash
 npm install @cognipipe/node-http
@@ -260,15 +261,16 @@ Node availability ❌ @cognipipe/node-http (not installed — install @cognipipe
 ### `Context interpolation failed`
 
 ```text
-❌ [STEP_EXECUTION_FAILED] Step "send-fact" failed: Context interpolation failed: "{{ steps.fetch-fact.output.body.fact }}" — key "steps" is not in the context or resolved to null. Ensure the referenced step ran before this one.
+❌ [STEP_EXECUTION_FAILED] Step "send-fact" failed: Context interpolation failed: "{{ steps.fetch-fact.output.body.fact }}" — key "steps" is not in the context or resolved to null. Ensure the referenced step ran before this one. Check the step's config and the node's documentation.
    Details: {
+  "runId": "e214154b-9aaf-450f-bf0a-6cbb41463a27",
   "stepName": "send-fact",
   "uses": "@cognipipe/node-http"
 }
 ```
 
 This is the output after removing `dependsOn` from `send-fact`: it started before `fetch-fact` had
-finished.
+finished. Your `runId` will differ.
 
 `cognipipe test` catches this before you run anything:
 

@@ -152,7 +152,7 @@ Each step gets a fresh node instance. After resolving the config, the engine cal
 3. `afterExecute(output, ctx)`, if defined: only after `execute()` succeeds and the output is
    stored. If it throws, the step fails, but the output stays stored.
 
-Two things stop retries early: an error whose `context` has `retryable: false`, and
+Two things stop retries early: a `CogniPipeError` whose `context` has `retryable: false`, and
 `onUnknownOutcome: stop` in the step's `retry:` block when a write may already have happened.
 
 `ctx` is the execution context. Nodes mainly use three of its methods:

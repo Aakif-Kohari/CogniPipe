@@ -241,8 +241,9 @@ turned into JSON fails with `INTERPOLATION_ERROR`.
 
 :::
 
-A missing path, a `null` value or an empty `{{ }}` is an `INTERPOLATION_ERROR`. It never turns into
-the text `undefined`.
+A missing path or a `null` value is an `INTERPOLATION_ERROR`, and so is `{{ }}` with only spaces
+inside. A missing value never turns into the text `undefined`. Braces with nothing at all between
+them, `{{}}`, are not an expression and are left as they are.
 
 ### Depend on what you read
 
@@ -339,7 +340,9 @@ outputs:
 - `from` is a plain path, **not** a `{{ }}` expression.
 - An output name starts with a letter or underscore, followed by letters, digits, hyphens or
   underscores.
+- A path that starts with `steps.` must name a step in the file.
 - Values keep their type: a number stays a number.
+- Outputs are printed to the terminal and CI logs, so do not declare secrets.
 - `default` applies only when the value is missing or `null`. Without one, the run fails with
   `WORKFLOW_OUTPUT_FAILED` after the steps have already run.
 
@@ -360,8 +363,9 @@ By default a failing step fails the workflow with `STEP_EXECUTION_FAILED`, keepi
 error as `cause`. Steps already running are allowed to finish. No new step starts.
 
 With `continueOnError: true`, the error is recorded in the run's `stepErrors`, **no result is
-stored** for that step, and its dependents still run. A dependent that reads the missing output
-fails. Here the host in `lookup` does not exist:
+stored** for that step, and its dependents still run. The one exception is a failure in a node's
+`afterExecute()`, which happens after the result has been stored. A dependent that reads a missing
+output fails. Here the host in `lookup` does not exist:
 
 ```yaml title="workflow.yaml"
 name: tolerate-failure
@@ -396,6 +400,9 @@ differ):
 }
 ```
 
+The error names the step that could not read the value. `cognipipe run` does not print why `lookup`
+itself failed, so look upstream when a step with `continueOnError` is involved.
+
 Some failures are never skipped by `continueOnError`:
 
 | Code                        | When it happens                                                  |
@@ -406,15 +413,21 @@ Some failures are never skipped by `continueOnError`:
 
 ## Retries
 
-| Field              | Type                      | Required | Default  | Meaning                                                      |
-| ------------------ | ------------------------- | -------- | -------- | ------------------------------------------------------------ |
-| `attempts`         | integer                   | yes      | none     | Total attempts, including the first. 1 to 10.                |
-| `delayMs`          | integer                   | yes      | none     | Delay before the first retry, in milliseconds. 0 or up.      |
-| `backoff`          | `linear` or `exponential` | no       | `linear` | `linear` keeps the delay constant. `exponential` doubles it. |
-| `onUnknownOutcome` | `retry` or `stop`         | no       | `retry`  | `stop` ends retries if a write may already have happened.    |
+| Field              | Type                      | Required | Default  | Meaning                                                         |
+| ------------------ | ------------------------- | -------- | -------- | --------------------------------------------------------------- |
+| `attempts`         | integer                   | yes      | none     | Total attempts, including the first. 1 to 10.                   |
+| `delayMs`          | integer                   | yes      | none     | Delay before the first retry, in milliseconds. 0 or up.         |
+| `backoff`          | `linear` or `exponential` | no       | `linear` | `linear` keeps the delay constant. `exponential` doubles it.    |
+| `onUnknownOutcome` | `retry` or `stop`         | no       | `retry`  | `stop` ends retries when the error says the outcome is unknown. |
 
 With `attempts: 3`, `delayMs: 1000` and `backoff: exponential`, the engine waits 1000 ms and then
-2000 ms. With `linear`, both waits are 1000 ms.
+2000 ms. With `linear`, both waits are 1000 ms. No single wait is longer than 2147483647 ms (about
+24.8 days), the longest a Node.js timer can hold.
+
+`onUnknownOutcome: stop` relies on the node. It acts only when the thrown error has
+`context.outcomeUnknown: true`. The HTTP node sets that for a failed write. A custom node has to set
+it whenever a write may already have happened, or the write is retried. See
+[Errors](./nodes.md#errors). A `CogniPipeError` with `context.retryable: false` is never retried.
 
 Only `execute()` is retried. Interpolation and `beforeExecute()` run once. The number of retries
 used is stored as `retryCount` with the step's result.
@@ -435,15 +448,21 @@ event carries the `runId`. A listener that throws never changes the run, and `on
 function that unsubscribes.
 
 ```ts
-import { WorkflowExecutor } from '@cognipipe/core';
+import { WorkflowExecutor, type NodeRegistry } from '@cognipipe/core';
+import type { WorkflowConfig } from '@cognipipe/types';
 
-const executor = new WorkflowExecutor(registry);
+export async function runWithProgress(
+  registry: NodeRegistry,
+  config: WorkflowConfig,
+): Promise<void> {
+  const executor = new WorkflowExecutor(registry);
 
-executor.on('step:start', event => console.log(`${event.stepName} started`));
-executor.on('step:complete', event => console.log(`${event.stepName}: ${event.durationMs}ms`));
-executor.on('step:error', event => console.log(`${event.stepName}: ${event.error.message}`));
+  executor.on('step:start', event => console.log(`${event.stepName} started`));
+  executor.on('step:complete', event => console.log(`${event.stepName}: ${event.durationMs}ms`));
+  executor.on('step:error', event => console.log(`${event.stepName}: ${event.error.message}`));
 
-await executor.run(config);
+  await executor.run(config);
+}
 ```
 
 ## Next steps
