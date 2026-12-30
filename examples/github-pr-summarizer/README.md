@@ -34,6 +34,10 @@ Each step is written against its node's current config: `fetch-pr` uses
 packages are published and installed next to the CLI, set your repository and
 pull request number and the workflow is intended to run.
 
+`maxTokens: 4096` is far more than three bullets need on purpose. `claude-sonnet-5` thinks before
+it answers, and the thinking counts toward the limit. You pay for the tokens used, not for the
+limit. If a reply does reach it, the step fails and nothing is posted.
+
 ## Required environment variables
 
 Both variables are already listed in the root [`.env.example`](../../.env.example).
@@ -55,8 +59,8 @@ and [creating an issue comment](https://docs.github.com/en/rest/issues/comments#
 > ⚠️ **This workflow cannot be executed end-to-end yet.** Neither node package is
 > published to npm or resolvable from the CLI's runtime context. Running
 > `cognipipe run` on this file from a repo checkout stops with
-> `NODE_NOT_REGISTERED` on the `fetch-pr` step, before any step executes, so
-> nothing is fetched, summarized or posted.
+> `NODE_NOT_REGISTERED` on the `fetch-pr` step, after a `Could not import` warning
+> for each package. No step executes, so nothing is fetched, summarized or posted.
 
 The `cognipipe test <workflow-file>` command validates a workflow and previews
 its execution order **without executing any nodes**, so it needs no tokens. From

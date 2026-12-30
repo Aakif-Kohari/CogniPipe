@@ -300,6 +300,20 @@ export class ChatCompletionNode extends BaseNode {
         : await RetryManager.execute(sendRequest, cfg.rateLimitPolicy);
 
     const maybe = rawData as Partial<OpenAiChatCompletionResponse> | null;
+
+    // Checked first: a reply cut off at the limit must not be passed on as if it were complete.
+    const finishReason = (maybe?.choices?.[0] as { finish_reason?: unknown } | undefined)
+      ?.finish_reason;
+    if (finishReason === 'length') {
+      throw new CogniPipeError(
+        'OpenAI cut the reply off at the token limit (finish_reason "length"). Raise maxTokens or ask for a shorter reply.',
+        {
+          code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+          // The same request would hit the same limit, and every attempt is billed.
+          context: { retryable: false },
+        },
+      );
+    }
     if (
       !maybe ||
       typeof maybe !== 'object' ||

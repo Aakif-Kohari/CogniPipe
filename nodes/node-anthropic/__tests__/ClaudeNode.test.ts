@@ -164,14 +164,17 @@ describe('ClaudeNode', () => {
   it('includes temperature when it is explicitly configured', async () => {
     mockFetchOnce(anthropicSuccessBody);
 
-    await node.execute({ ...baseConfig, temperature: 0.2 } as NodeConfig, mockCtx);
+    await node.execute(
+      { ...baseConfig, model: 'claude-haiku-4-5-20251001', temperature: 0.2 } as NodeConfig,
+      mockCtx,
+    );
 
     const callArgs = (global.fetch as jest.Mock).mock.calls[0][1] as {
       body: string;
     };
 
     expect(JSON.parse(callArgs.body)).toEqual({
-      model: 'claude-sonnet-5',
+      model: 'claude-haiku-4-5-20251001',
       max_tokens: 1024,
       temperature: 0.2,
       messages: [{ role: 'user', content: 'Summarize this text' }],
@@ -561,6 +564,42 @@ describe('ClaudeNode', () => {
     await expect(node.execute(baseConfig, mockCtx)).rejects.toMatchObject({
       code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
       message: expect.stringContaining('raw json failure'),
+    });
+  });
+});
+
+describe('ClaudeNode limits', () => {
+  const originalEnv = process.env;
+
+  beforeEach(() => {
+    process.env = { ...originalEnv, ANTHROPIC_API_KEY: 'test-key-123' };
+    delete process.env['COGNIPIPE_ALLOWED_ENV_VARS'];
+    delete process.env['COGNIPIPE_ALLOWED_HOSTS'];
+  });
+
+  afterAll(() => {
+    process.env = originalEnv;
+  });
+
+  it('rejects a temperature that claude-sonnet-5 does not accept, before any request', async () => {
+    global.fetch = jest.fn();
+
+    await expect(
+      new ClaudeNode().execute({ ...baseConfig, temperature: 0.2 } as NodeConfig, mockCtx),
+    ).rejects.toMatchObject({ code: 'NODE_CONFIG_INVALID' });
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['partial text', [{ type: 'text', text: 'cut' }]],
+    ['no content', []],
+  ])('fails, without retry, when maxTokens is reached with %s', async (_label, content) => {
+    mockFetchOnce({ ...anthropicSuccessBody, content, stop_reason: 'max_tokens' });
+
+    await expect(new ClaudeNode().execute(baseConfig, mockCtx)).rejects.toMatchObject({
+      code: 'STEP_EXECUTION_FAILED',
+      message: expect.stringContaining('maxTokens'),
+      context: { maxTokens: 1024, retryable: false },
     });
   });
 });

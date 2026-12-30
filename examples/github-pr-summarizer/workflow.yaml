@@ -20,7 +20,7 @@ steps:
     config:
       model: claude-sonnet-5
       apiKeyEnv: ANTHROPIC_API_KEY
-      maxTokens: 400
+      maxTokens: 4096
       prompt: 'Summarize this pull request for a reviewer in three bullet points. Title: {{ steps.fetch-pr.output.pullRequest.title }}. Merges {{ steps.fetch-pr.output.pullRequest.headRef }} into {{ steps.fetch-pr.output.pullRequest.baseRef }}. Changes: +{{ steps.fetch-pr.output.pullRequest.additions }} / -{{ steps.fetch-pr.output.pullRequest.deletions }} across {{ steps.fetch-pr.output.pullRequest.changedFiles }} files.'
 
   - name: post-summary
