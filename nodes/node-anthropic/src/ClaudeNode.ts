@@ -47,23 +47,33 @@ import { z } from 'zod';
  * `AiNodeOutput` either. The `execute()` streaming guard below throws before
  * any request is sent if a caller requests it anyway.
  */
-const ClaudeConfigSchema = z.object({
-  provider: z.string().default('anthropic'),
-  apiKeyEnv: z.string().min(1).default('ANTHROPIC_API_KEY'),
-  model: z.enum(['claude-sonnet-5', 'claude-haiku-4-5-20251001']),
-  baseUrl: z.string().url().optional(),
-  streaming: z.boolean().default(false),
-  // Anthropic REQUIRES max_tokens on every request — the API 400s without
-  // it. OpenAI's equivalent field is optional; do not drop this default
-  // when copying this node's structure elsewhere.
-  maxTokens: z.number().int().positive().default(1024),
-  // Anthropic's valid range is 0–1, NOT OpenAI's 0–2.
-  temperature: z.number().min(0).max(1).optional(),
-  /** Chat-specific: the prompt sent to the model. */
-  prompt: z.string().min(1, 'prompt must be a non-empty string'),
-  /** Opt-in: retry HTTP 429 responses with backoff. Omit to fail on the first 429. */
-  rateLimitPolicy: RateLimitPolicySchema.optional(),
-});
+const ClaudeConfigSchema = z
+  .object({
+    provider: z.string().default('anthropic'),
+    apiKeyEnv: z.string().min(1).default('ANTHROPIC_API_KEY'),
+    model: z.enum(['claude-sonnet-5', 'claude-haiku-4-5-20251001']),
+    baseUrl: z.string().url().optional(),
+    streaming: z.boolean().default(false),
+    // Anthropic REQUIRES max_tokens on every request — the API 400s without
+    // it. OpenAI's equivalent field is optional; do not drop this default
+    // when copying this node's structure elsewhere.
+    maxTokens: z.number().int().positive().default(1024),
+    // Anthropic's valid range is 0–1, NOT OpenAI's 0–2.
+    temperature: z.number().min(0).max(1).optional(),
+    /** Chat-specific: the prompt sent to the model. */
+    prompt: z.string().min(1, 'prompt must be a non-empty string'),
+    /** Opt-in: retry HTTP 429 responses with backoff. Omit to fail on the first 429. */
+    rateLimitPolicy: RateLimitPolicySchema.optional(),
+  })
+  // The API answers 400 to any other temperature on this model, so say so before calling it.
+  .refine(
+    cfg =>
+      cfg.model !== 'claude-sonnet-5' || cfg.temperature === undefined || cfg.temperature === 1,
+    {
+      path: ['temperature'],
+      message: 'claude-sonnet-5 does not accept a temperature other than 1. Remove temperature',
+    },
+  );
 
 /** Runtime-validated config parser. */
 const ClaudeConfigParser = defineConfig(ClaudeConfigSchema);
@@ -109,6 +119,7 @@ interface AnthropicMessageResponse {
   // Anthropic reports input/output tokens separately and never returns a
   // total_tokens field — see AiExecutionMetadata's JSDoc. totalTokens is
   // computed below, not read off this response.
+  stop_reason?: string;
   usage: { input_tokens: number; output_tokens: number };
 }
 
@@ -323,6 +334,18 @@ export class ClaudeNode extends BaseNode {
         : await RetryManager.execute(sendRequest, cfg.rateLimitPolicy);
 
     const maybe = rawData as Partial<AnthropicMessageResponse> | null;
+
+    // Checked first: a reply cut off at the limit can hold partial text, or no text at all.
+    if (maybe?.stop_reason === 'max_tokens') {
+      throw new CogniPipeError(
+        `Anthropic stopped at maxTokens (${cfg.maxTokens}) before the reply was complete. Raise maxTokens; on claude-sonnet-5, thinking counts toward it.`,
+        {
+          code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+          // The same request would hit the same limit, and every attempt is billed.
+          context: { maxTokens: cfg.maxTokens, retryable: false },
+        },
+      );
+    }
     if (
       !maybe ||
       typeof maybe !== 'object' ||

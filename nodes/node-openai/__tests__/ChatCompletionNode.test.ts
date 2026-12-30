@@ -296,3 +296,33 @@ describe('ChatCompletionNode', () => {
     });
   });
 });
+
+describe('ChatCompletionNode token limit', () => {
+  const originalEnv = process.env;
+
+  beforeEach(() => {
+    process.env = { ...originalEnv, OPENAI_API_KEY: 'test-key-123' };
+    delete process.env['COGNIPIPE_ALLOWED_ENV_VARS'];
+    delete process.env['COGNIPIPE_ALLOWED_HOSTS'];
+  });
+
+  afterAll(() => {
+    process.env = originalEnv;
+  });
+
+  it.each([
+    ['partial text', 'cut'],
+    ['no content', null],
+  ])('fails, without retry, when the reply is cut off with %s', async (_label, content) => {
+    mockFetchOnce({
+      ...openAiSuccessBody,
+      choices: [{ message: { content }, finish_reason: 'length' }],
+    });
+
+    await expect(new ChatCompletionNode().execute(baseConfig, mockCtx)).rejects.toMatchObject({
+      code: 'STEP_EXECUTION_FAILED',
+      message: expect.stringContaining('token limit'),
+      context: { retryable: false },
+    });
+  });
+});
