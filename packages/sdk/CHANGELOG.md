@@ -1,5 +1,12 @@
 # @cognipipe/sdk
 
+## 0.3.5
+
+### Patch Changes
+
+- Updated dependencies [10652b7]
+  - @cognipipe/core@0.9.1
+
 ## 0.3.4
 
 ### Patch Changes
