@@ -3,9 +3,14 @@
  *
  * Configuration for the CogniPipe documentation site. The site runs in docs-only
  * mode: documentation pages are served from the site root and the blog is off.
+ *
+ * The API Reference under `docs/api/` is generated from the JSDoc in
+ * `packages/*` by `docusaurus-plugin-typedoc` (settings in `typedoc.json`).
  */
 import type * as Preset from '@docusaurus/preset-classic';
 import type { Config } from '@docusaurus/types';
+
+import { withoutApiDocs } from './sidebarItems';
 
 const REPO_URL = 'https://github.com/Aakif-Kohari/CogniPipe';
 
@@ -37,6 +42,12 @@ const config: Config = {
   },
 
   plugins: [
+    // Regenerates docs/api/ and its sidebar before the docs plugin reads them.
+    // Docusaurus compiles Markdown as MDX, where a bare `<T>` or `{` in a JSDoc
+    // sentence is a syntax error, so `sanitizeComments` escapes them. It is set
+    // here because only the Markdown renderer knows this option.
+    ['docusaurus-plugin-typedoc', { sanitizeComments: true }],
+
     // package.json declares "type": "module", so webpack would parse the files that
     // Docusaurus generates as strict ES modules. They call require.resolveWeak(), which
     // only exists in automatic module mode, and the build fails without this rule.
@@ -57,6 +68,8 @@ const config: Config = {
         docs: {
           routeBasePath: '/',
           sidebarPath: './sidebars.ts',
+          // sidebars.ts lists the API Reference itself.
+          sidebarItemsGenerator: withoutApiDocs,
           editUrl: `${REPO_URL}/tree/main/apps/docs/`,
         },
         blog: false,
@@ -70,7 +83,10 @@ const config: Config = {
     },
     navbar: {
       title: 'CogniPipe',
-      items: [{ href: REPO_URL, label: 'GitHub', position: 'right' }],
+      items: [
+        { to: '/api/', label: 'API', position: 'left' },
+        { href: REPO_URL, label: 'GitHub', position: 'right' },
+      ],
     },
     footer: {
       style: 'dark',

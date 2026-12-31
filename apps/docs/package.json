@@ -9,7 +9,8 @@
   },
   "scripts": {
     "start": "docusaurus start",
-    "build": "docusaurus build",
+    "build": "typedoc --emit none && docusaurus build",
+    "test": "node --experimental-strip-types --experimental-test-coverage --test-coverage-include=sidebarItems.ts --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test \"__tests__/*.test.ts\"",
     "serve": "docusaurus serve",
     "clear": "docusaurus clear",
     "type-check": "tsc --noEmit"
@@ -22,5 +23,13 @@
     "@docusaurus/types": "3.10.2",
     "react": "19.3.1",
     "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@cognipipe/core": "workspace:*",
+    "@cognipipe/sdk": "workspace:*",
+    "@cognipipe/types": "workspace:*",
+    "docusaurus-plugin-typedoc": "1.4.3",
+    "typedoc": "0.28.20",
+    "typedoc-plugin-markdown": "4.14.2"
   }
 }

@@ -38,7 +38,28 @@ export interface CogniNodeMeta {
  * types against IBaseNode to avoid a circular sdk ↔ core dependency.
  */
 export interface IBaseNode {
+  /**
+   * Runs the node for one workflow step.
+   *
+   * @param config - The step's config block, with `{{ }}` expressions already resolved.
+   * @param ctx - Execution context holding the results of earlier steps.
+   * @returns The output stored under this step's name for later steps.
+   */
   execute(config: NodeConfig, ctx: IExecutionContext): Promise<NodeOutput>;
+  /**
+   * Optional hook called before {@link IBaseNode.execute}. If it throws,
+   * `execute()` is not called for the step.
+   *
+   * @param config - The same config that `execute()` will receive.
+   * @param ctx - Execution context holding the results of earlier steps.
+   */
   beforeExecute?(config: NodeConfig, ctx: IExecutionContext): Promise<void>;
+  /**
+   * Optional hook called after {@link IBaseNode.execute} succeeds. It is not
+   * called if `execute()` throws.
+   *
+   * @param output - The output that `execute()` returned.
+   * @param ctx - Execution context including this step's result.
+   */
   afterExecute?(output: NodeOutput, ctx: IExecutionContext): Promise<void>;
 }
