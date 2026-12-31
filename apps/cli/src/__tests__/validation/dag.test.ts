@@ -326,3 +326,29 @@ describe('validateContextReferences', () => {
     ]);
   });
 });
+
+describe('validateContextReferences with bare paths', () => {
+  const check = (value: string, dependsOn: string[] = []) =>
+    validateContextReferences([
+      { name: 'src' },
+      { name: 't', dependsOn, config: { inputPath: value } },
+    ]);
+
+  it.each(['steps.src.output.body', 'steps.src'])('requires dependsOn for %j', value => {
+    expect(check(value)).toEqual([expect.stringContaining('does not depend on it')]);
+    expect(check(value, ['src'])).toEqual([]);
+  });
+
+  it.each(['steps.txt', 'steps.src is the source', 'see steps.src.output', 'trigger.body'])(
+    'ignores %j',
+    value => {
+      expect(check(value)).toEqual([]);
+    },
+  );
+
+  it('reports a step that reads its own output', () => {
+    expect(
+      validateContextReferences([{ name: 'a', config: { inputPath: 'steps.a.output' } }]),
+    ).toEqual([expect.stringContaining('references its own output')]);
+  });
+});

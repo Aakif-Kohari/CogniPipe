@@ -180,6 +180,9 @@ function interpolateValue(value: unknown, ctx: ExecutionContext): unknown {
  */
 const sleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
 
+/** The longest delay setTimeout can hold. Node runs a longer one after 1 ms instead. */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
 /**
  * Computes the delay in milliseconds before the next retry attempt.
  *
@@ -196,10 +199,10 @@ const sleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(r
  */
 function computeBackoffDelay(retry: RetryConfig, attemptIndex: number): number {
   const base = retry.delayMs;
-  if (retry.backoff === 'exponential') {
-    return base * Math.pow(2, attemptIndex);
-  }
-  return base; // 'linear' or undefined — constant delay.
+  // 'linear' or undefined is a constant delay.
+  const delay = retry.backoff === 'exponential' ? base * Math.pow(2, attemptIndex) : base;
+  // Without the cap, a very long wait would become an immediate retry.
+  return Math.min(delay, MAX_TIMER_DELAY_MS);
 }
 
 /** Fixed text used when a thrown value cannot be turned into a message. */
