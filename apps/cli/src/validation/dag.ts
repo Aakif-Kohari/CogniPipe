@@ -248,12 +248,27 @@ function referencedStepName(expression: string): string | null {
 }
 
 /**
+ * Lists the steps a config string reads: each `{{ steps.<name> }}` token, or the string itself
+ * when it is a bare path to a defined step, such as node-transform's `inputPath`.
+ */
+function readsFrom(text: string, byName: ReadonlyMap<string, unknown>): string[] {
+  const tokens = [...text.matchAll(TOKEN_PATTERN)];
+  if (tokens.length > 0) {
+    // TOKEN_PATTERN's capture group is mandatory, so match[1] is always defined.
+    return tokens.map(match => referencedStepName(match[1]!)).filter(name => name !== null);
+  }
+  // Only a defined step counts, so that unrelated text such as "steps.txt" is not reported.
+  const name = /\s/.test(text) ? null : referencedStepName(text);
+  return name !== null && byName.has(name) ? [name] : [];
+}
+
+/**
  * Validates that every `{{ steps.<name>... }}` reference in a step's config is
  * ordered by dependsOn: the referenced step must be in the step's transitive
  * dependency closure. Also flags references to unknown steps and self-references.
  * Path parsing mirrors the engine's interpolation semantics (empty segments are
- * dropped, `[n]` becomes `.n`). Only interpolation tokens are checked — bare
- * path-style config fields are not. Cycle-safe in both the config walk and the
+ * dropped, `[n]` becomes `.n`). A config value that is itself a path to a defined
+ * step is checked too. Cycle-safe in both the config walk and the
  * closure walk (dependsOn cycles are reported by detectCycles).
  */
 export function validateContextReferences(
@@ -279,10 +294,8 @@ export function validateContextReferences(
 
     const reported = new Set<string>();
     for (const text of strings) {
-      for (const match of text.matchAll(TOKEN_PATTERN)) {
-        // TOKEN_PATTERN's capture group is mandatory, so match[1] is always defined.
-        const ref = referencedStepName(match[1]!);
-        if (ref === null || reported.has(ref)) continue;
+      for (const ref of readsFrom(text, byName)) {
+        if (reported.has(ref)) continue;
         if (ref === step.name) {
           reported.add(ref);
           errors.push(

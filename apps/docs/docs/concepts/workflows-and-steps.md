@@ -14,7 +14,7 @@ CLI, as Getting Started shows.
 ## Anatomy of a workflow file
 
 A workflow is written in YAML (`.yaml` or `.yml`) or JSON (`.json`). The engine validates the whole
-file before any step runs.
+file's structure before any step runs. Each node checks its own `config` later, when its step runs.
 
 ```yaml title="workflow.yaml"
 name: hello-world
@@ -46,8 +46,9 @@ Result: 1 error — workflow is not ready to run.
 
 :::warning
 
-Unknown keys are ignored. A misspelled field such as `continueOnerror` is dropped without any
-message, so check your field names against the tables on this page.
+Unknown keys in the workflow, a step or `retry` are ignored. A misspelled field such as
+`continueOnerror` is dropped without any message, so check your field names against the tables on
+this page.
 
 :::
 
@@ -173,7 +174,7 @@ Execution order:
 
 ### Cycles
 
-Cycles and references to missing steps are rejected **before anything runs**. Here `a` and `b`
+Cycles, and `dependsOn` entries that name no step, are rejected **before anything runs**. Here `a` and `b`
 depend on each other:
 
 ```yaml title="workflow.yaml"
@@ -248,8 +249,12 @@ them, `{{}}`, are not an expression and are left as they are.
 ### Depend on what you read
 
 Only read steps that your step depends on, directly or transitively. That is the one way to be sure
-their results exist when your step starts. `cognipipe test` enforces this rule. `cognipipe run`
-does not check it: a read without `dependsOn` fails or succeeds depending on timing.
+they have finished when your step starts. A finished step still has no result if it failed with
+[`continueOnError`](#failure-handling).
+
+`cognipipe test` enforces this rule for `{{ }}` expressions, and for a config value that is itself a
+path to a step, such as `inputPath: steps.fetch-fact.output.body` in the transform node.
+`cognipipe run` does not check it: a read without `dependsOn` fails or succeeds depending on timing.
 
 This is the `share-a-fact` workflow with `dependsOn` removed:
 
@@ -400,8 +405,9 @@ differ):
 }
 ```
 
-The error names the step that could not read the value. `cognipipe run` does not print why `lookup`
-itself failed, so look upstream when a step with `continueOnError` is involved.
+The error names the step that could not read the value. When the run fails like this,
+`cognipipe run` does not print why `lookup` itself failed, so look upstream when a step with
+`continueOnError` is involved.
 
 Some failures are never skipped by `continueOnError`:
 
@@ -434,8 +440,9 @@ used is stored as `retryCount` with the step's result.
 
 :::warning
 
-The HTTP node does not fail on a 404 or 500 response: the step succeeds, so `retry` does nothing
-for it. Retries cover thrown errors such as timeouts and network failures. A write such as a POST
+The HTTP node does not fail because of a 404 or 500 status: the step succeeds, so `retry` does
+nothing for it. Retries cover thrown errors, such as timeouts, network failures, and a response of
+any status that says it is JSON but cannot be parsed. A write such as a POST
 can reach the server and still throw, so consider `onUnknownOutcome: stop` for writes.
 
 :::
@@ -444,7 +451,7 @@ can reach the server and still throw, so consider `onUnknownOutcome: stop` for w
 
 When you embed the engine, `executor.on(...)` reports progress: `step:start` fires once when a step
 begins, `step:complete` when it succeeds, and `step:error` when it fails, after any retries. Each
-event carries the `runId`. A listener that throws never changes the run, and `on()` returns a
+event carries the `runId`. A step whose node cannot be constructed emits no event. A listener that throws never changes the run, and `on()` returns a
 function that unsubscribes.
 
 ```ts
