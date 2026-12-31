@@ -1,5 +1,13 @@
 # cognipipe
 
+## 0.4.1
+
+### Patch Changes
+
+- 10652b7: `cognipipe test` now also checks `dependsOn` for config values that are a path to a step, such as the `inputPath` of the transform node, and not only for `{{ }}` expressions.
+- Updated dependencies [10652b7]
+  - @cognipipe/core@0.9.1
+
 ## 0.4.0
 
 ### Minor Changes

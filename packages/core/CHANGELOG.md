@@ -1,5 +1,11 @@
 # @cognipipe/core
 
+## 0.9.1
+
+### Patch Changes
+
+- 10652b7: A step retry delay longer than about 24.8 days no longer retries after 1 ms. It now waits for the longest time a Node.js timer can hold.
+
 ## 0.9.0
 
 ### Minor Changes
