@@ -2,12 +2,14 @@
  * @module TransformNode
  *
  * Data-transformation node for CogniPipe workflows. Shapes data between steps
- * with three operations, selected by a Zod discriminated union on `operation`:
+ * with five operations, selected by a Zod discriminated union on `operation`:
  *
  * - `pick`     — keep only listed top-level fields of an object (or of every
  *                object in an array).
  * - `parseCsv` — parse RFC 4180 CSV text into rows (in-house parser, csv.ts).
  * - `template` — fill a `${path}` template from data.
+ * - `jsonPath` — query JSON with a subset of RFC 9535 (jsonPath.ts).
+ * - `regexExtract` — extract regular-expression matches under limits (regex.ts).
  *
  * Two engine constraints shape the design (see README.md):
  * 1. WorkflowExecutor resolves `{{ }}` in every config string BEFORE the node
@@ -28,6 +30,8 @@ import {
 } from '@cognipipe/core';
 import { z } from 'zod';
 import { parseCsv } from './csv.js';
+import { queryJsonPath } from './jsonPath.js';
+import { extractRegex } from './regex.js';
 
 /**
  * `pick` — exactly one of `input` (a JSON string) / `inputPath` (a context
@@ -68,11 +72,41 @@ const TemplateOperationSchema = z.object({
   dataPath: z.string().min(1).optional(),
 });
 
+/** `jsonPath` — exactly one of `input` (JSON text) / `inputPath`. */
+const JsonPathOperationSchema = z.object({
+  operation: z.literal('jsonPath'),
+  // Length and syntax are checked by the parser, so its error can name the position.
+  path: z.string(),
+  first: z.boolean().default(false),
+  input: z.string().optional(),
+  inputPath: z.string().min(1).optional(),
+});
+
+/** `regexExtract` — exactly one of `input` / `inputPath`; the value must be a string. */
+const RegexExtractOperationSchema = z.object({
+  operation: z.literal('regexExtract'),
+  pattern: z.string().max(500, 'pattern must be at most 500 characters'),
+  flags: z
+    .string()
+    .refine(
+      value => [...value].every((flag, i) => 'gimsu'.includes(flag) && value.indexOf(flag) === i),
+      'flags may only contain g, i, m, s and u, each at most once',
+    )
+    .default(''),
+  mode: z.enum(['first', 'all']).default('first'),
+  group: z.union([z.number().int().min(0), z.string().min(1)]).optional(),
+  timeoutMs: z.number().int().min(10).max(1000).default(100),
+  input: z.string().optional(),
+  inputPath: z.string().min(1).optional(),
+});
+
 const TransformConfigSchema = z
   .discriminatedUnion('operation', [
     PickOperationSchema,
     ParseCsvOperationSchema,
     TemplateOperationSchema,
+    JsonPathOperationSchema,
+    RegexExtractOperationSchema,
   ])
   .superRefine((cfg, ctx) => {
     // Cross-field "exactly one of" checks run after the discriminated parse, so
@@ -90,7 +124,9 @@ const TransformConfigSchema = z
         });
       }
     };
-    if (cfg.operation === 'pick') {
+    if (cfg.operation === 'jsonPath' || cfg.operation === 'regexExtract') {
+      exactlyOne(cfg.input, cfg.inputPath, 'input', 'inputPath');
+    } else if (cfg.operation === 'pick') {
       exactlyOne(cfg.input, cfg.inputPath, 'input', 'inputPath');
     } else if (cfg.operation === 'template') {
       exactlyOne(cfg.data, cfg.dataPath, 'data', 'dataPath');
@@ -102,23 +138,41 @@ const TransformConfigParser = defineConfig(TransformConfigSchema);
 
 /**
  * Raw (pre-validation) config accepted by TransformNode, inferred from the Zod
- * schema. Defaults (`delimiter`, `header`) are optional on this side.
+ * schema. Fields with defaults are optional on this side.
  */
 export type TransformConfig = z.input<typeof TransformConfigSchema>;
+
+/** `jsonPath` output. With `first: true`, `result` is one value or `null`, not an array. */
+export type JsonPathOutput = { operation: 'jsonPath'; result: unknown; count: number };
+
+/** `regexExtract` output: the first shape for `first` mode, the second for `all`. */
+export type RegexExtractOutput =
+  | {
+      operation: 'regexExtract';
+      matched: boolean;
+      result: string | null;
+      groups: Record<string, string | null>;
+    }
+  | { operation: 'regexExtract'; count: number; result: string[] };
 
 /**
  * Successful output of TransformNode — one shape per operation.
  * `pick` and `template` return `{ operation, result }`; `parseCsv` also returns
- * `rowCount` (data rows — the header row is not counted when `header: true`).
+ * `rowCount` (data rows — the header row is not counted when `header: true`);
+ * see {@link JsonPathOutput} and {@link RegexExtractOutput} for the other two.
  */
 export type TransformOutput =
   | { operation: 'pick'; result: Record<string, unknown> | Array<Record<string, unknown>> }
   | { operation: 'parseCsv'; result: Array<Record<string, string>> | string[][]; rowCount: number }
-  | { operation: 'template'; result: string };
+  | { operation: 'template'; result: string }
+  | JsonPathOutput
+  | RegexExtractOutput;
 
 type PickOperation = z.infer<typeof PickOperationSchema>;
 type ParseCsvOperation = z.infer<typeof ParseCsvOperationSchema>;
 type TemplateOperation = z.infer<typeof TemplateOperationSchema>;
+type JsonPathOperation = z.infer<typeof JsonPathOperationSchema>;
+type RegexExtractOperation = z.infer<typeof RegexExtractOperationSchema>;
 
 /** Maximum characters of untrusted input echoed into an error message or its context. */
 const MAX_INPUT_EXCERPT_CHARS = 80;
@@ -412,6 +466,46 @@ function runTemplate(cfg: TemplateOperation, ctx: IExecutionContext): TransformO
   return { operation: 'template', result: renderTemplate(cfg.template, data) };
 }
 
+/** Reads the `input` text, or the value at `inputPath`. */
+function readInput(cfg: { input?: string; inputPath?: string }, ctx: IExecutionContext): unknown {
+  return cfg.inputPath !== undefined ? readFromContext(ctx, cfg.inputPath, 'inputPath') : cfg.input;
+}
+
+/** `jsonPath`: parse JSON text if needed, query, then apply `first`. */
+function runJsonPath(cfg: JsonPathOperation, ctx: IExecutionContext): TransformOutput {
+  let value = readInput(cfg, ctx);
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      // The SyntaxError quotes part of the text, so neither it nor the text is passed on.
+      const source = cfg.inputPath !== undefined ? 'the value at "inputPath"' : '"input"';
+      throw new CogniPipeError(`jsonPath could not parse ${source} as JSON.`, {
+        code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+      });
+    }
+  }
+  const matches = queryJsonPath(value, cfg.path);
+  const result = cfg.first ? (matches.length > 0 ? matches[0] : null) : matches;
+  return { operation: 'jsonPath', result, count: matches.length };
+}
+
+/** `regexExtract`: the input must be a string; limits are enforced in regex.ts. */
+function runRegexExtract(cfg: RegexExtractOperation, ctx: IExecutionContext): TransformOutput {
+  const value = readInput(cfg, ctx);
+  if (typeof value !== 'string') {
+    throw new CogniPipeError(
+      `regexExtract requires a string, but the value at "inputPath" is ${describeValue(value)}.`,
+      { code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED },
+    );
+  }
+  const { pattern, flags, mode, group, timeoutMs } = cfg;
+  return {
+    operation: 'regexExtract',
+    ...extractRegex(value, { pattern, flags, mode, group, timeoutMs }),
+  };
+}
+
 /**
  * Summarises a rejected config value for error context: a string is cut like every other
  * echo, anything else is reduced to its kind ("object", "an array", "number", "null",
@@ -448,7 +542,8 @@ function parseConfig(config: NodeConfig) {
 }
 
 /**
- * Data-transformation node: JSON pick, CSV parse, text template.
+ * Data-transformation node: JSON pick, CSV parse, text template, JSONPath query and
+ * regex extraction.
  *
  * Config is a discriminated union on `operation` — see README.md for every
  * field, the output shapes, and the two engine constraints behind
@@ -479,13 +574,14 @@ export class TransformNode extends BaseNode {
    * @param config - The step's config block, validated against the
    *   discriminated union via `defineConfig()` before any work happens.
    * @param ctx - Current execution context; read by `inputPath` / `dataPath`.
-   * @returns `{ operation, result }`, plus `rowCount` for `parseCsv`.
+   * @returns `{ operation, result }`, plus `rowCount` for `parseCsv` and `count` for
+   *   `jsonPath`. `regexExtract` adds `matched` and `groups`, or `count` in `all` mode.
    * @throws {CogniPipeError} `NODE_CONFIG_INVALID` for schema failures (its
    *   `context` is `{ path, received }`, where `received` is a string cut to 80
    *   characters or, for any other value, just its type);
    *   `STEP_EXECUTION_FAILED` for bad data (invalid JSON, ragged CSV, unresolved
-   *   paths or placeholders). Data errors echo at most the first 80 characters
-   *   of any untrusted input, in both the message and the error `context`.
+   *   paths or placeholders, an exceeded JSONPath or regex limit). Data errors echo
+   *   at most the first 80 characters of any untrusted input.
    */
   async execute(config: NodeConfig, ctx: IExecutionContext): Promise<TransformOutput> {
     const cfg = parseConfig(config);
@@ -496,6 +592,10 @@ export class TransformNode extends BaseNode {
         return runParseCsv(cfg);
       case 'template':
         return runTemplate(cfg, ctx);
+      case 'jsonPath':
+        return runJsonPath(cfg, ctx);
+      case 'regexExtract':
+        return runRegexExtract(cfg, ctx);
     }
   }
 }
