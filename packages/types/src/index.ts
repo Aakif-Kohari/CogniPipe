@@ -1,6 +1,4 @@
 /**
- * @module @cognipipe/types
- *
  * Public entry point for the `@cognipipe/types` package — the single source of
  * truth for every shared TypeScript interface used across the CogniPipe monorepo.
  *
@@ -18,6 +16,8 @@
  * - `ai-node.types`   — {@link AiNodeOutput}, {@link AiExecutionMetadata}
  * - `events.types`    — {@link StepStartEvent}, {@link StepCompleteEvent}, {@link StepErrorEvent},
  *   {@link ExecutionEventMap}, {@link ExecutionEventName}, {@link ExecutionEventListener}
+ *
+ * @module @cognipipe/types
  */
 export * from './workflow.types.js';
 export * from './node.types.js';

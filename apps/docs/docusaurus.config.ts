@@ -10,6 +10,7 @@
 import type * as Preset from '@docusaurus/preset-classic';
 import type { Config } from '@docusaurus/types';
 
+import { editHandWrittenPages } from './editUrl';
 import { withoutApiDocs } from './sidebarItems';
 
 const REPO_URL = 'https://github.com/Aakif-Kohari/CogniPipe';
@@ -70,7 +71,7 @@ const config: Config = {
           sidebarPath: './sidebars.ts',
           // sidebars.ts lists the API Reference itself.
           sidebarItemsGenerator: withoutApiDocs,
-          editUrl: `${REPO_URL}/tree/main/apps/docs/`,
+          editUrl: editHandWrittenPages,
         },
         blog: false,
       } satisfies Preset.Options,

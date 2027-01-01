@@ -10,7 +10,7 @@
   "scripts": {
     "start": "docusaurus start",
     "build": "typedoc --emit none && docusaurus build",
-    "test": "node --experimental-strip-types --experimental-test-coverage --test-coverage-include=sidebarItems.ts --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test \"__tests__/*.test.ts\"",
+    "test": "node --experimental-strip-types --experimental-test-coverage --test-coverage-include=sidebarItems.ts --test-coverage-include=editUrl.ts --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test \"__tests__/*.test.ts\"",
     "serve": "docusaurus serve",
     "clear": "docusaurus clear",
     "type-check": "tsc --noEmit"
