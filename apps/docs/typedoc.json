@@ -1,0 +1,40 @@
+/**
+ * @module typedoc
+ *
+ * TypeDoc settings for the generated API Reference (`docs/api/`, gitignored).
+ *
+ * Two consumers read this file:
+ * - `typedoc --emit none` (first half of `pnpm build`) validates the JSDoc and
+ *   fails on any warning.
+ * - `docusaurus-plugin-typedoc` writes the Markdown pages and the sidebar. That
+ *   plugin never runs TypeDoc's validation, which is why the step above exists.
+ *
+ * In the `packages` strategy each package is converted on its own, so conversion
+ * options must be set in `packageOptions`. Options outside it apply to the
+ * merged project.
+ */
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "name": "API Reference",
+  "readme": "none",
+  "entryPointStrategy": "packages",
+  "entryPoints": ["../../packages/types", "../../packages/core", "../../packages/sdk"],
+  "packageOptions": {
+    "entryPoints": ["src/index.ts"],
+    "tsconfig": "tsconfig.json",
+    "readme": "none",
+    "excludePrivate": true,
+    "excludeInternal": true,
+    // A symbol re-exported from another workspace package (for example the
+    // redaction helpers in the sdk) resolves to that package's built `.d.ts`.
+    // Treating it as external documents it once, in the package that owns it.
+    "excludeExternals": true,
+    "externalPattern": ["**/node_modules/**", "**/packages/*/dist/**"]
+  },
+  "treatWarningsAsErrors": true,
+  "validation": { "invalidLink": true, "notExported": true, "notDocumented": true },
+  "requiredToBeDocumented": ["Class", "Function", "Interface", "TypeAlias"],
+  // TypeDoc only checks documentation for the packages named here. The default is
+  // the package being built (`@cognipipe/docs`), which would check nothing.
+  "packagesRequiringDocumentation": ["@cognipipe/types", "@cognipipe/core", "@cognipipe/sdk"]
+}

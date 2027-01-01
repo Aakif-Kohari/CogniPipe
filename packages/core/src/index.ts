@@ -1,6 +1,4 @@
 /**
- * @module @cognipipe/core
- *
  * Public entry point for the `@cognipipe/core` package — the CogniPipe workflow
  * execution engine. All stable public APIs are re-exported from this module.
  *
@@ -45,6 +43,8 @@
  * const { outputs } = await new WorkflowExecutor(registry).run(config);
  * console.log(outputs['summary']);
  * ```
+ *
+ * @module @cognipipe/core
  */
 export { CogniPipeError, isCogniPipeError } from './errors/CogniPipeError.js';
 export type { CogniPipeErrorOptions } from './errors/CogniPipeError.js';

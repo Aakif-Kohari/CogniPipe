@@ -1,6 +1,4 @@
 /**
- * @module @cognipipe/sdk
- *
  * Public API for the CogniPipe SDK.
  * Provides the BaseNode abstract class that every community-contributed node
  * must extend, the @CogniNode() decorator used to register a node's type and
@@ -23,6 +21,8 @@
  * import { boundedErrorText, sanitizeCause, assertCredentialHostAllowed } from '@cognipipe/sdk';
  * import type { NodeConfig, CogniNodeOptions, ConfigDefinition, RateLimitAwareError } from '@cognipipe/sdk';
  * ```
+ *
+ * @module @cognipipe/sdk
  */
 export { BaseNode } from './BaseNode.js';
 export { CogniNode } from './decorators/CogniNode.js';
