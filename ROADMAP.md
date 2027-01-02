@@ -19,7 +19,7 @@
 - [x] `@cognipipe/node-anthropic` _(implemented, not yet published)_
 - [x] `@cognipipe/node-slack` — postMessage + postToThread _(implemented, not yet published)_
 - [x] `@cognipipe/node-github` — list-issues / get-pr / create-comment _(implemented, not yet published)_
-- [x] `@cognipipe/node-transform` — pick / parseCsv / template _(implemented, not yet published)_
+- [x] `@cognipipe/node-transform` — pick / parseCsv / template / jsonPath / regexExtract _(implemented, not yet published)_
 - [x] Parallel node execution (DAG)
 - [x] Retry logic with exponential backoff _(Shipped in `@cognipipe/core`)_
 - [x] Context variable interpolation _(Shipped in `@cognipipe/core`)_

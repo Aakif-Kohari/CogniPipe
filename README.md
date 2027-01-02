@@ -151,7 +151,7 @@ This confirms packages were published by the authenticated CI/CD pipeline and ha
 | Anthropic    | `@cognipipe/node-anthropic` | 🔒 Implemented (not yet published) | Claude API (claude-sonnet-5, claude-haiku-4-5)     |
 | Slack        | `@cognipipe/node-slack`     | 🔒 Implemented (not yet published) | postMessage, postToThread                          |
 | GitHub       | `@cognipipe/node-github`    | 🔒 Implemented (not yet published) | list-issues, get-pr, create-comment                |
-| Transform    | `@cognipipe/node-transform` | 🔒 Implemented (not yet published) | pick, parseCsv, template                           |
+| Transform    | `@cognipipe/node-transform` | 🔒 Implemented (not yet published) | pick, parseCsv, template, jsonPath, regexExtract   |
 | Discord      | `@cognipipe/node-discord`   | 🔒 Implemented (not yet published) | Webhook messages, embeds                           |
 
 > **Note:** `@cognipipe/node-http` is the only published node. OpenAI, Anthropic, Slack, GitHub, Transform and Discord are fully implemented and reviewed, but not yet published to npm — they are pending the one-time bootstrap publish.

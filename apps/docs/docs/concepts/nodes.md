@@ -196,7 +196,7 @@ not published to npm.
 | [`@cognipipe/node-http`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-http#readme)           | Published | HTTP requests: GET, POST, PUT, PATCH, DELETE                             |
 | [`@cognipipe/node-openai`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-openai#readme)       | Private   | OpenAI chat completions and embeddings (see below)                       |
 | [`@cognipipe/node-slack`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-slack#readme)         | Private   | `postMessage`, `postToThread`                                            |
-| [`@cognipipe/node-transform`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-transform#readme) | Private   | `pick`, `parseCsv`, `template`                                           |
+| [`@cognipipe/node-transform`](https://github.com/Aakif-Kohari/CogniPipe/tree/main/nodes/node-transform#readme) | Private   | `pick`, `parseCsv`, `template`, `jsonPath`, `regexExtract`               |
 
 `node-openai` has a second node for embeddings. A step reaches it with
 `uses: '@cognipipe/node-openai/embedding'`. Each package README documents its config and output.

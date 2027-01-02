@@ -1150,4 +1150,93 @@ describe('TransformNode', () => {
       expect(fastest).toBeLessThan(200);
     });
   });
+
+  describe('jsonPath', () => {
+    const input = '{"items":[{"id":1},{"id":2}]}';
+
+    it('returns every match and the count', async () => {
+      const out = await node.execute(
+        { operation: 'jsonPath', path: '$.items[*].id', input },
+        emptyCtx,
+      );
+      expect(out).toEqual({ operation: 'jsonPath', result: [1, 2], count: 2 });
+    });
+
+    it('reads a live object via inputPath and honours first', async () => {
+      const out = await node.execute(
+        { operation: 'jsonPath', path: '$[*]', first: true, inputPath: 'steps.fetch.output.body' },
+        ctxWithBody(['a', 'b']),
+      );
+      expect(out).toEqual({ operation: 'jsonPath', result: 'a', count: 2 });
+    });
+
+    it('reports invalid JSON without echoing the text', async () => {
+      const promise = node.execute(
+        { operation: 'jsonPath', path: '$', input: 'secret-token' },
+        emptyCtx,
+      );
+      await expect(promise).rejects.toMatchObject({
+        code: COGNIPIPE_ERROR_CODES.STEP_EXECUTION_FAILED,
+        message: 'jsonPath could not parse "input" as JSON.',
+      });
+    });
+
+    it('names inputPath when the text found there is not JSON', async () => {
+      const promise = node.execute(
+        { operation: 'jsonPath', path: '$', inputPath: 'steps.fetch.output.body' },
+        ctxWithBody('nope'),
+      );
+      await expect(promise).rejects.toMatchObject({
+        message: 'jsonPath could not parse the value at "inputPath" as JSON.',
+      });
+    });
+
+    it.each([
+      ['both', { input: '{}', inputPath: 'steps.fetch.output.body' }],
+      ['neither', {}],
+    ])('rejects %s of input / inputPath', async (_label, extra) => {
+      const promise = node.execute({ operation: 'jsonPath', path: '$', ...extra }, emptyCtx);
+      await expect(promise).rejects.toMatchObject({
+        code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID,
+      });
+    });
+  });
+
+  describe('regexExtract', () => {
+    it('dispatches first mode', async () => {
+      const out = await node.execute(
+        { operation: 'regexExtract', pattern: '(?<n>\\d+)', input: 'id 42' },
+        emptyCtx,
+      );
+      expect(out).toEqual({
+        operation: 'regexExtract',
+        matched: true,
+        result: '42',
+        groups: { n: '42' },
+      });
+    });
+
+    it('dispatches all mode via inputPath', async () => {
+      const out = await node.execute(
+        {
+          operation: 'regexExtract',
+          pattern: '\\d',
+          mode: 'all',
+          inputPath: 'steps.fetch.output.body',
+        },
+        ctxWithBody('a1b2'),
+      );
+      expect(out).toEqual({ operation: 'regexExtract', count: 2, result: ['1', '2'] });
+    });
+
+    it.each([
+      ['both', { input: 'a', inputPath: 'steps.fetch.output.body' }],
+      ['neither', {}],
+    ])('rejects %s of input / inputPath', async (_label, extra) => {
+      const promise = node.execute({ operation: 'regexExtract', pattern: 'a', ...extra }, emptyCtx);
+      await expect(promise).rejects.toMatchObject({
+        code: COGNIPIPE_ERROR_CODES.NODE_CONFIG_INVALID,
+      });
+    });
+  });
 });
