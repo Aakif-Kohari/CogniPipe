@@ -6,6 +6,44 @@
  * and are consumed primarily by `@cognipipe/core` during parsing and execution.
  */
 
+/** The JavaScript types a workflow input can declare. */
+export type WorkflowInputType = 'string' | 'number' | 'boolean';
+
+/**
+ * One declared parameter of a workflow, under `inputs:`. The engine validates the caller's value
+ * before the first step runs, and steps read it as `{{ inputs.<name> }}`.
+ *
+ * `{{ inputs.<name> }}` is converted with `String()` like every interpolation, so an input used as
+ * the entire value of a numeric or boolean node setting arrives at the node as text (`'42'`).
+ *
+ * @example
+ * ```typescript
+ * const channel: WorkflowInputConfig = {
+ *   type: 'string',
+ *   enum: ['#ops', '#dev'],
+ *   default: '#dev',
+ * };
+ * ```
+ */
+export interface WorkflowInputConfig {
+  /** Type of the value. The engine is strict and never coerces. */
+  type: WorkflowInputType;
+  /** Human-readable description, for use by tooling. */
+  description?: string;
+  /** Default value; its JS type must match `type`. An input with a default is optional. */
+  default?: string | number | boolean;
+  /**
+   * Required unless a default is given. `false` makes an input without a default optional.
+   * `true` together with a default is a validation error.
+   */
+  required?: boolean;
+  /**
+   * Allowed values (string or number inputs only); every member must match `type`, and `default`
+   * must be one of them.
+   */
+  enum?: (string | number)[];
+}
+
 /**
  * One named, publicly exposed result of a workflow run, declared under `outputs:`.
  *
@@ -70,6 +108,11 @@ export interface WorkflowConfig {
   version: string;
   /** Optional human-readable description of what the workflow does. */
   description?: string;
+  /**
+   * Optional declared parameters, keyed by input name. Values are validated and defaulted before
+   * the first step runs, then seeded into the context under the key `inputs`.
+   */
+  inputs?: Record<string, WorkflowInputConfig>;
   /**
    * Ordered list of execution steps. Steps may declare `dependsOn` to
    * express dependencies and enable parallel execution.

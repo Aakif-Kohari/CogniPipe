@@ -19,6 +19,8 @@ cognipipe test workflow.yaml            # validate only — never executes a nod
 cognipipe run workflow.yaml             # execute the workflow
 cognipipe run workflow.yaml --verbose   # also print each step's result
 cognipipe run workflow.yaml --output-file result.json   # also save the outputs as JSON
+cognipipe run workflow.yaml --input repo=acme/api --input channel='#ops'   # set inputs
+cognipipe run workflow.yaml --input-file inputs.json    # read inputs from a JSON object
 cognipipe completion bash               # print a shell completion script (bash or zsh)
 ```
 
@@ -73,6 +75,43 @@ outputs:
 ```
 
 `cognipipe run` prints them under `Outputs:`. Everything declared there goes to your terminal or CI log, so do not declare secrets. `--output-file` also writes them to a file, which only its owner can read on Linux and macOS (Windows applies the folder's permissions). It needs write access to the file's folder. It fails, and keeps any previous file, if a value cannot be written as JSON without losing data. As usual in JSON, `undefined` properties, symbol keys and non-enumerable properties are left out, and `-0` is written as `0`. An object with a `toJSON()` method is written as whatever that method returns. If the path leads to the command's own stdout or stderr, such as `/dev/stdout`, the JSON is added to that stream.
+
+### Inputs
+
+Declare the parameters of a workflow under `inputs:` and read them in steps as `{{ inputs.<name> }}`.
+
+```yaml
+inputs:
+  repo:
+    type: string
+    description: Repository to summarize, as owner/name
+  channel:
+    type: string
+    enum: ['#ops', '#dev']
+    default: '#dev'
+  dryRun:
+    type: boolean
+    default: false
+steps:
+  - name: fetch
+    uses: '@cognipipe/node-github'
+    config: { action: list-issues, repo: '{{ inputs.repo }}' }
+```
+
+```bash
+cognipipe run workflow.yaml --input repo=acme/api --input channel='#ops'
+```
+
+- `type` is `string`, `number` or `boolean`. An input is required unless it has a `default` or declares `required: false`. `enum` lists the allowed values of a string or number input.
+- An optional input with no default is left out when not supplied, so a step that reads it fails. Give it a default (for example `''`) if a step reads it.
+- `--input key=value` can be repeated. It splits on the first `=` only, and later flags override earlier ones.
+- `--input-file` reads a JSON object. `--input` flags override its values.
+- Numbers must be plain decimal values (not `NaN`, `Infinity` or `0x10`), and booleans exactly `true` or `false`.
+- An invalid input exits `1` with `WORKFLOW_INPUT_INVALID` before any step runs.
+
+**Known limitation:** `{{ inputs.x }}` is converted with `String()` like every interpolation, so an input used as the _entire_ value of a numeric or boolean node setting arrives at the node as text (`'42'`). String settings such as a repository, channel or prompt work as expected.
+
+Do not pass secrets as inputs: command-line arguments are visible in shell history and process lists, and rejected values can be echoed in errors.
 
 ## Shell completion
 

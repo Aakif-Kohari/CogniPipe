@@ -144,6 +144,8 @@ describe('renderBashCompletion', () => {
   itBash('completes run options', () => {
     expect(complete(script, 'cognipipe', 'run', '--')).toEqual([
       '--help',
+      '--input',
+      '--input-file',
       '--output-file',
       '--verbose',
     ]);

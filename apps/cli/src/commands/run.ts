@@ -3,11 +3,21 @@
  * @module run
  *
  * Implements the `cognipipe run <workflow-file>` CLI command.
- * Chains WorkflowParser → WorkflowValidator → node discovery → WorkflowExecutor.
+ * Chains WorkflowParser → WorkflowValidator → input coercion → node discovery → WorkflowExecutor.
  */
 import { randomUUID } from 'node:crypto';
 import { constants, fstatSync, type Stats } from 'node:fs';
-import { mkdir, open, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  open,
+  readFile,
+  readlink,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { Command } from 'commander';
 import {
@@ -15,6 +25,8 @@ import {
   WorkflowValidator,
   NodeRegistry,
   WorkflowExecutor,
+  CogniPipeError,
+  COGNIPIPE_ERROR_CODES,
   isCogniPipeError,
   isOutcomeUnknown,
   excerpt,
@@ -24,6 +36,48 @@ import {
 } from '@cognipipe/core';
 import type { NodeConstructor } from '@cognipipe/core';
 import { formatForConsole, toStrictJson } from '../output/json.js';
+import { resolveCliInputs } from '../inputs.js';
+
+/** Collects the repeatable `--input` flag in the order given. */
+function collectInput(value: string, previous: string[]): string[] {
+  return [...previous, value];
+}
+
+/**
+ * Reads the JSON object given to `--input-file`. Parser text is never echoed, because it quotes
+ * the file, which may hold a secret.
+ *
+ * @throws {CogniPipeError} WORKFLOW_INPUT_INVALID if the file cannot be read, is not valid JSON
+ *   or does not hold an object.
+ */
+async function readInputFile(filePath: string): Promise<Record<string, unknown>> {
+  const path = excerpt(filePath, MAX_ERROR_TEXT_CHARS);
+  const invalid = (reason: string): CogniPipeError =>
+    new CogniPipeError(`--input-file "${path}" ${reason}`, {
+      code: COGNIPIPE_ERROR_CODES.WORKFLOW_INPUT_INVALID,
+      context: { path },
+    });
+
+  let text: string;
+  try {
+    text = await readFile(filePath, 'utf8');
+  } catch {
+    throw invalid('could not be read. Check that the file exists and you can read it.');
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw invalid('is not valid JSON.');
+  }
+
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw invalid('must contain a JSON object such as { "repo": "acme/api" }.');
+  }
+  // Checked above: a non-null, non-array object.
+  return parsed as Record<string, unknown>;
+}
 
 /**
  * Dynamically discovers and registers all node packages referenced by the workflow.
@@ -187,6 +241,14 @@ async function writeOutputFile(filePath: string, contents: string): Promise<void
   }
 }
 
+/** Parsed flags of `cognipipe run`. */
+interface RunOptions {
+  verbose: boolean;
+  outputFile?: string;
+  input: string[];
+  inputFile?: string;
+}
+
 /**
  * Creates and returns the Commander.js `run` subcommand.
  * Registered in src/index.ts via program.addCommand(createRunCommand()).
@@ -197,7 +259,9 @@ export function createRunCommand(): Command {
     .argument('<workflow-file>', 'Path to the workflow.yaml or workflow.json file')
     .option('--verbose', 'Print detailed step-level execution output', false)
     .option('--output-file <path>', 'Also write the workflow outputs to this file as JSON')
-    .action(async (workflowFile: string, options: { verbose: boolean; outputFile?: string }) => {
+    .option('--input <key=value>', 'Set a workflow input (repeatable)', collectInput, [])
+    .option('--input-file <path>', 'Read workflow inputs from a JSON object file')
+    .action(async (workflowFile: string, options: RunOptions) => {
       const filePath = resolve(process.cwd(), workflowFile);
 
       try {
@@ -209,16 +273,27 @@ export function createRunCommand(): Command {
         const validator = new WorkflowValidator();
         const config = validator.validate(raw);
 
-        // 3. Discover and register nodes
+        // 3. Convert --input / --input-file before any node package is loaded or run.
+        // The engine checks required inputs, enums and defaults in run().
+        const fileValues =
+          options.inputFile === undefined
+            ? {}
+            : await readInputFile(resolve(process.cwd(), options.inputFile));
+        const inputs = resolveCliInputs(config.inputs ?? {}, options.input, fileValues);
+
+        // 4. Discover and register nodes
         const registry = new NodeRegistry();
         const uniqueUses = [...new Set(config.steps.map(step => step.uses))];
         await discoverAndRegisterNodes(uniqueUses, registry);
 
-        // 4. Execute
+        // 5. Execute. A workflow without inputs is run exactly as before.
         const executor = new WorkflowExecutor(registry);
-        const result = await executor.run(config);
+        const result =
+          config.inputs === undefined
+            ? await executor.run(config)
+            : await executor.run(config, { inputs });
 
-        // 5. Output
+        // 6. Output
         if (options.verbose) {
           // istanbul ignore next -- WorkflowExecutor always stores 'steps' in context; the ?? {} fallback is unreachable
           const steps =

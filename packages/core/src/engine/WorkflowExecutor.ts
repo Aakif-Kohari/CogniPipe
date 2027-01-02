@@ -6,7 +6,8 @@
  * step's config against ExecutionContext, calls the node's lifecycle hooks and
  * execute() method, and accumulates the step's output in the context under the
  * reserved `steps` namespace. Once the run has finished, any `outputs` the
- * workflow declares are read from the final context.
+ * workflow declares are read from the final context. When the workflow declares
+ * `inputs`, they are validated before anything else and seeded under `inputs`.
  *
  * Steps with no unmet `dependsOn` entries run concurrently. A step becomes
  * eligible to run once every entry in its `dependsOn` array has completed —
@@ -37,6 +38,7 @@ import { randomUUID } from 'node:crypto';
 import { ExecutionContext } from './ExecutionContext.js';
 import { NodeRegistry } from './NodeRegistry.js';
 import { detectCycles } from './dag.js';
+import { resolveWorkflowInputs } from './inputs.js';
 import { resolveContextPath } from './interpolation.js';
 import { CogniPipeError } from '../errors/CogniPipeError.js';
 import { COGNIPIPE_ERROR_CODES } from '../errors/errorCodes.js';
@@ -503,8 +505,14 @@ export class WorkflowExecutor {
    * @param config - A fully validated WorkflowConfig (output of WorkflowValidator.validate()).
    * @param initial - Optional seed data to pre-populate the ExecutionContext before
    *   the first step runs. Useful for injecting runtime values (e.g. trigger payload).
+   *   When the workflow declares `inputs`, `initial.inputs` is validated and the context key
+   *   `inputs` holds the result with defaults applied. Otherwise `initial` is used as it is.
+   *   `{{ inputs.x }}` interpolates with `String()`, so a number or boolean used as an entire
+   *   config value reaches the node as text.
    * @returns An ExecutionResult containing the final context, any step errors and the
    *   resolved workflow outputs.
+   * @throws {CogniPipeError} WORKFLOW_INPUT_INVALID if the declared inputs are not satisfied.
+   *   Checked first, before the node registration and cycle checks, so no node is instantiated.
    * @throws {CogniPipeError} NODE_NOT_REGISTERED if any step's `uses` is not in the registry.
    *   Thrown before any step executes, during the upfront node validation pass.
    * @throws {CogniPipeError} CIRCULAR_DEPENDENCY if the workflow contains a cyclic dependsOn graph.
@@ -517,6 +525,19 @@ export class WorkflowExecutor {
    *   has no `default`. Thrown after every step has run, so their side effects have happened.
    */
   async run(config: WorkflowConfig, initial?: Record<string, unknown>): Promise<ExecutionResult> {
+    // Inputs are checked first: a bad invocation is reported even when a node package is missing.
+    // `initial` is untyped seed data; resolveWorkflowInputs() checks the shape at runtime.
+    const seed =
+      config.inputs === undefined
+        ? (initial ?? {})
+        : {
+            ...initial,
+            inputs: resolveWorkflowInputs(
+              config.inputs,
+              initial?.['inputs'] as Record<string, unknown> | undefined,
+            ),
+          };
+
     // 1. Upfront validation: every step's `uses` must be registered BEFORE any
     // step runs. This is the most important correctness property of the
     // executor — a typo in a later step must not leave earlier steps' side
@@ -528,7 +549,7 @@ export class WorkflowExecutor {
     const runId = randomUUID();
 
     // 2. Seed the context and prepare the accumulator for continueOnError failures.
-    let ctx = new ExecutionContext(initial ?? {});
+    let ctx = new ExecutionContext(seed);
     const stepErrors: StepError[] = [];
 
     // Serializes ExecutionContext writes. `ExecutionContext.set()` returns a
