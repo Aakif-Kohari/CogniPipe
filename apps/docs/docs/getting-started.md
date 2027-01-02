@@ -279,9 +279,8 @@ Context refs      ❌ 1 invalid/unordered reference
                   ❌ Step "send-fact" reads output of "fetch-fact" but does not depend on it. Add "fetch-fact" to its dependsOn (directly or via another step).
 ```
 
-The check covers `{{ steps.* }}` interpolation tokens only. Bare path fields that a node interprets
-itself — such as node-transform's `inputPath` — are not validated, so keep listing every step you
-read from in `dependsOn`.
+The check covers `{{ steps.* }}` expressions, and a config value that is itself a path to a step,
+such as node-transform's `inputPath`. `cognipipe run` does not make this check.
 
 ## Next steps
 

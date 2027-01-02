@@ -8,8 +8,9 @@
  * 2. `parseJsonPath`   — recursive-descent parser, tokens to segments.
  * 3. `evaluateJsonPath` — segments plus a document to the matched values.
  *
- * No `eval` and no `new Function`. Members are read only when `Object.hasOwn` says they are
- * the object's own, and a `__proto__` key is never traversed at all. The number of nodes a
+ * No `eval` and no `new Function`. Members and array elements are read only when
+ * `Object.hasOwn` says they are the value's own, and a `__proto__` key is never traversed at
+ * all. As in JSON, a hole or an `undefined` value counts as absent. The number of nodes a
  * segment may produce and the depth of recursive descent are both bounded.
  */
 
@@ -496,15 +497,36 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Own keys that may be traversed, in insertion order. */
-function memberKeys(value: Record<string, unknown>): string[] {
-  return Object.keys(value).filter(key => key !== '__proto__');
+/** True for `{}` literals and `Object.create(null)` objects, from any realm. */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!isObject(value)) {
+    return false;
+  }
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === null || Object.getPrototypeOf(proto) === null;
+}
+
+/** The value's own element or member, or `undefined` for a hole or anything inherited. */
+function ownValue(container: object, key: string | number): unknown {
+  return Object.hasOwn(container, key)
+    ? (container as Record<string | number, unknown>)[key]
+    : undefined;
+}
+
+/** Own keys that may be traversed, in insertion order (index order for an array). */
+function memberKeys(value: object): string[] {
+  return Object.keys(value).filter(
+    key => key !== '__proto__' && ownValue(value, key) !== undefined,
+  );
 }
 
 /** Array elements or object member values; nothing for scalars. */
 function childrenOf(node: unknown): readonly unknown[] {
   if (Array.isArray(node)) {
-    return node as readonly unknown[];
+    // Only index keys: an array can also carry named properties.
+    return memberKeys(node)
+      .filter(key => String(Number(key) >>> 0) === key)
+      .map(key => ownValue(node, key));
   }
   return isObject(node) ? memberKeys(node).map(key => node[key]) : [];
 }
@@ -514,6 +536,14 @@ function push(out: unknown[], value: unknown): void {
     throw limitError('result count', JSONPATH_MAX_RESULTS);
   }
   out.push(value);
+}
+
+/** Adds the value's own element or member, if it has one. */
+function pushOwn(out: unknown[], container: object, key: string | number): void {
+  const value = ownValue(container, key);
+  if (value !== undefined) {
+    push(out, value);
+  }
 }
 
 /** RFC 9535 §2.3.4: array slicing, including negative steps. A step of 0 selects nothing. */
@@ -531,13 +561,13 @@ function selectSlice(
     const lower = clamp(normalize(slice.start ?? 0), 0, length);
     const upper = clamp(normalize(slice.end ?? length), 0, length);
     for (let i = lower; i < upper; i += step) {
-      push(out, array[i]);
+      pushOwn(out, array, i);
     }
   } else if (step < 0) {
     const upper = clamp(normalize(slice.start ?? length - 1), -1, length - 1);
     const lower = clamp(normalize(slice.end ?? -length - 1), -1, length - 1);
     for (let i = upper; i > lower; i += step) {
-      push(out, array[i]);
+      pushOwn(out, array, i);
     }
   }
 }
@@ -545,15 +575,15 @@ function selectSlice(
 function select(node: unknown, selector: JsonPathSelector, out: unknown[]): void {
   switch (selector.kind) {
     case 'name':
-      if (isObject(node) && selector.name !== '__proto__' && Object.hasOwn(node, selector.name)) {
-        push(out, node[selector.name]);
+      if (isObject(node) && selector.name !== '__proto__') {
+        pushOwn(out, node, selector.name);
       }
       return;
     case 'index':
       if (Array.isArray(node)) {
         const index = selector.index < 0 ? node.length + selector.index : selector.index;
         if (index >= 0 && index < node.length) {
-          push(out, node[index]);
+          pushOwn(out, node, index);
         }
       }
       return;
@@ -603,15 +633,23 @@ function equals(left: unknown, right: unknown, depth: number): boolean {
     return true;
   }
   if (Array.isArray(left) && Array.isArray(right)) {
-    return (
-      left.length === right.length && left.every((item, i) => equals(item, right[i], depth + 1))
-    );
+    if (left.length !== right.length) {
+      return false;
+    }
+    // Not every(): it skips holes on one side only, so the order of operands would matter.
+    for (let i = 0; i < left.length; i += 1) {
+      if (!equals(ownValue(left, i), ownValue(right, i), depth + 1)) {
+        return false;
+      }
+    }
+    return true;
   }
-  if (isObject(left) && isObject(right)) {
-    const keys = Object.keys(left);
+  // Other objects, such as a Date, have no members to compare: only the same one is equal.
+  if (isPlainObject(left) && isPlainObject(right)) {
+    const keys = memberKeys(left);
     return (
-      keys.length === Object.keys(right).length &&
-      keys.every(key => Object.hasOwn(right, key) && equals(left[key], right[key], depth + 1))
+      keys.length === memberKeys(right).length &&
+      keys.every(key => equals(left[key], ownValue(right, key), depth + 1))
     );
   }
   return false;

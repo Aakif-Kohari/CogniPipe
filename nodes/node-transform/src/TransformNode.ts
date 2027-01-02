@@ -124,12 +124,10 @@ const TransformConfigSchema = z
         });
       }
     };
-    if (cfg.operation === 'jsonPath' || cfg.operation === 'regexExtract') {
-      exactlyOne(cfg.input, cfg.inputPath, 'input', 'inputPath');
-    } else if (cfg.operation === 'pick') {
-      exactlyOne(cfg.input, cfg.inputPath, 'input', 'inputPath');
-    } else if (cfg.operation === 'template') {
+    if (cfg.operation === 'template') {
       exactlyOne(cfg.data, cfg.dataPath, 'data', 'dataPath');
+    } else if (cfg.operation !== 'parseCsv') {
+      exactlyOne(cfg.input, cfg.inputPath, 'input', 'inputPath');
     }
   });
 

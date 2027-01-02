@@ -188,6 +188,8 @@ Queries a JSON document with a subset of
 matches, or one value (or `null`) with `first: true`. `count` is always the total
 number of matches. Matches are in document order, object members in insertion
 order. A path that matches nothing is an empty result, **not** an error.
+In a live value, an array hole or an `undefined` member counts as absent, and an object
+that is neither a plain object nor an array, such as a `Date`, equals only itself.
 
 #### Supported syntax
 
@@ -284,7 +286,7 @@ sandbox. Do not build `pattern` from `{{ }}` values that come from untrusted dat
 
 ## Errors
 
-- Invalid config → `CogniPipeError(NODE_CONFIG_INVALID)`: an unknown or missing `operation`, an empty `fields` array, both or neither of `input` / `inputPath` (or `data` / `dataPath`), a `delimiter` that is not exactly one character or is a quote or line break, an unsupported JSONPath, or a bad regex pattern, flag, `timeoutMs` or group name. The message names the offending field. The error's `context` is `{ path, received }`; `received` is a string cut to 80 characters, a type summary for objects and arrays (`[Object]`, `[Array(length=N)]`), or just the type (`number`, `null`, `undefined`) for anything else.
+- Invalid config → `CogniPipeError(NODE_CONFIG_INVALID)`: an unknown or missing `operation`, an empty `fields` array, both or neither of `input` / `inputPath` (or `data` / `dataPath`), a `delimiter` that is not exactly one character or is a quote or line break, an unsupported JSONPath, or a bad regex pattern, flag, `timeoutMs` or group name. The message names the offending field. When the config schema rejects a field, the error's `context` is `{ path, received }`; `received` is a string cut to 80 characters, a type summary for objects and arrays (`[Object]`, `[Array(length=N)]`), or just the type (`number`, `null`, `undefined`) for anything else. An unsupported JSONPath has `{ position }` instead, and a bad regex pattern or an unknown group name has no `context`.
 - Bad data → `CogniPipeError(STEP_EXECUTION_FAILED)`: invalid JSON, a non-object `pick` input, a ragged or malformed CSV, a duplicate header, an `inputPath` / `dataPath` that resolves to nothing (or `null`), a template placeholder that resolves to nothing, a `jsonPath` input that is not JSON, a non-string `regexExtract` input, a missing regex group index, an exceeded JSONPath or regex limit, or a regex that runs past `timeoutMs`. The message names the path, row, or placeholder involved.
 - Error messages never dump a whole payload: any untrusted input echoed back is cut to its first 80 characters (the `context` attached to the error is bounded the same way; `cognipipe run` prints it).
 

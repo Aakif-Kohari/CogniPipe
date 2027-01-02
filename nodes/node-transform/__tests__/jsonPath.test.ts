@@ -273,3 +273,58 @@ describe('security and limits', () => {
     expect(error.message).toContain('result count limit of 10000');
   });
 });
+
+describe('live values that JSON cannot express', () => {
+  const holey = new Array<string>(3);
+  holey[1] = 'x';
+
+  it.each(['$[0]', '$[-1]'])('%s selects nothing at a hole', path => {
+    expect(queryJsonPath(holey, path)).toEqual([]);
+  });
+
+  it.each(['$[*]', '$[:]', '$[::-1]', '$..*', "$[?@ == 'x']"])('%s skips holes', path => {
+    expect(queryJsonPath(holey, path)).toEqual(['x']);
+  });
+
+  it('never reads an inherited array element', () => {
+    Object.defineProperty(Array.prototype, '0', {
+      value: 'inherited',
+      writable: true,
+      configurable: true,
+    });
+    try {
+      for (const path of ['$[0]', '$[*]', '$[:]']) {
+        expect(queryJsonPath(new Array(1), path)).toEqual([]);
+      }
+    } finally {
+      Reflect.deleteProperty(Array.prototype, '0');
+    }
+  });
+
+  it('ignores a named property on an array', () => {
+    const named = Object.assign(['a'], { extra: 'b' });
+    expect(queryJsonPath(named, '$[*]')).toEqual(['a']);
+  });
+
+  it('treats an undefined member as absent', () => {
+    expect(queryJsonPath({ a: undefined }, '$.a')).toEqual([]);
+    expect(queryJsonPath([{ a: undefined }], '$[?@.a]')).toEqual([]);
+  });
+
+  it.each(['$[?@.a == @.b]', '$[?@.b == @.a]'])('compares holes the same way round: %s', path => {
+    expect(queryJsonPath([{ a: new Array(1), b: [1] }], path)).toEqual([]);
+    expect(queryJsonPath([{ a: new Array(1), b: new Array(1) }], path)).toHaveLength(1);
+    expect(queryJsonPath([{ a: [1], b: [1, 2] }], path)).toEqual([]);
+  });
+
+  it('does not call two different dates equal', () => {
+    const day = new Date(0);
+    expect(queryJsonPath([{ a: day, b: new Date(1) }], '$[?@.a == @.b]')).toEqual([]);
+    expect(queryJsonPath([{ a: day, b: day }], '$[?@.a == @.b]')).toHaveLength(1);
+  });
+
+  it('compares objects with no prototype by their members', () => {
+    const bare = Object.assign(Object.create(null) as object, { k: 1 });
+    expect(queryJsonPath([{ a: bare, b: { k: 1 } }], '$[?@.a == @.b]')).toHaveLength(1);
+  });
+});

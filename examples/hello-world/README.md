@@ -128,10 +128,10 @@ example.
 
 ## Nodes used
 
-| Node         | Package                     | Status                                                                                                                                                                                                                                        |
-| ------------ | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| HTTP Request | `@cognipipe/node-http`      | Implemented — supports `GET`, `POST`, `PUT`, `DELETE`, and `PATCH` via Node.js 22's built-in `fetch`. See [`nodes/node-http/README.md`](../../nodes/node-http/README.md).                                                                     |
-| Transform    | `@cognipipe/node-transform` | Implemented — `pick`, `parseCsv` and `template` operations. See [`nodes/node-transform/README.md`](../../nodes/node-transform/README.md). The package is still private and unpublished (`0.0.0`), so this workflow cannot run end to end yet. |
+| Node         | Package                     | Status                                                                                                                                                                                                                                                                    |
+| ------------ | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| HTTP Request | `@cognipipe/node-http`      | Implemented — supports `GET`, `POST`, `PUT`, `DELETE`, and `PATCH` via Node.js 22's built-in `fetch`. See [`nodes/node-http/README.md`](../../nodes/node-http/README.md).                                                                                                 |
+| Transform    | `@cognipipe/node-transform` | Implemented — `pick`, `parseCsv`, `template`, `jsonPath` and `regexExtract` operations. See [`nodes/node-transform/README.md`](../../nodes/node-transform/README.md). The package is still private and unpublished (`0.0.0`), so this workflow cannot run end to end yet. |
 
 The `fetch-fact` step is fully specified against the implemented `node-http`
 config (`url`, `method`), and the `log-result` step against the implemented
