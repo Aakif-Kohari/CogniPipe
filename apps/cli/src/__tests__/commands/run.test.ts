@@ -665,3 +665,96 @@ describe('cognipipe run import failures', () => {
     expect(mockRegister).not.toHaveBeenCalled();
   });
 });
+
+describe('cognipipe run inputs', () => {
+  const config = {
+    ...makeConfig(),
+    inputs: { n: { type: 'number' }, b: { type: 'boolean' }, q: { type: 'string' } },
+  };
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'cognipipe-inputs-'));
+    mockParseFile.mockResolvedValue({});
+    mockValidate.mockReturnValue(config);
+    mockRun.mockResolvedValue(makeExecutionResult());
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('passes typed --input values to run(), splitting on the first =', async () => {
+    const exitCode = await run([
+      'workflow.yaml',
+      '--input',
+      'n=1',
+      '--input',
+      'b=true',
+      '--input',
+      'q=a=b',
+    ]);
+
+    expect(exitCode).toBe(0);
+    expect(mockRun).toHaveBeenCalledWith(config, { inputs: { n: 1, b: true, q: 'a=b' } });
+  });
+
+  it('reads --input-file and lets --input override it', async () => {
+    const file = join(dir, 'inputs.json');
+    await writeFile(file, JSON.stringify({ n: 9, q: 'file' }));
+
+    await run(['workflow.yaml', '--input-file', file, '--input', 'n=3']);
+
+    expect(mockRun).toHaveBeenCalledWith(config, { inputs: { n: 3, q: 'file' } });
+  });
+
+  it('passes an empty object when nothing is provided, so the engine applies defaults', async () => {
+    await run(['workflow.yaml']);
+
+    expect(mockRun).toHaveBeenCalledWith(config, { inputs: {} });
+  });
+
+  it('calls run(config) alone for a workflow without inputs', async () => {
+    const plain = makeConfig();
+    mockValidate.mockReturnValue(plain);
+
+    await run(['workflow.yaml']);
+
+    expect(mockRun.mock.calls).toEqual([[plain]]);
+  });
+
+  it.each(['typo=1', 'noequals', 'n=abc', 'b=yes'])(
+    'exits 1 without running for --input %s',
+    async flag => {
+      const exitCode = await run(['workflow.yaml', '--input', flag]);
+
+      expect(exitCode).toBe(1);
+      expect(mockRun).not.toHaveBeenCalled();
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('[WORKFLOW_INPUT_INVALID]'));
+    },
+  );
+
+  it.each([
+    ['[1]', 'must contain a JSON object'],
+    ['null', 'must contain a JSON object'],
+    ['42', 'must contain a JSON object'],
+    ['{oops', 'is not valid JSON'],
+  ])('exits 1 without running when the input file holds %s', async (contents, message) => {
+    const file = join(dir, 'bad.json');
+    await writeFile(file, contents);
+
+    const exitCode = await run(['workflow.yaml', '--input-file', file]);
+
+    expect(exitCode).toBe(1);
+    expect(mockRun).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining(message));
+  });
+
+  it('exits 1 without running when the input file is missing', async () => {
+    const exitCode = await run(['workflow.yaml', '--input-file', join(dir, 'missing.json')]);
+
+    expect(exitCode).toBe(1);
+    expect(mockRun).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('could not be read'));
+  });
+});

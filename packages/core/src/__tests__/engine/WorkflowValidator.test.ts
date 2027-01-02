@@ -974,3 +974,53 @@ describe('WorkflowValidator output step roots', () => {
     expect(() => validator.validate(withFrom(from))).not.toThrow();
   });
 });
+
+describe('WorkflowValidator inputs', () => {
+  const withInputs = (inputs: unknown) => ({ ...validWorkflow, inputs });
+
+  it('accepts all three types with description, default, enum and required', () => {
+    const inputs = {
+      repo: { type: 'string', description: 'owner/name' },
+      channel: { type: 'string', enum: ['#ops', '#dev'], default: '#dev' },
+      count: { type: 'number', enum: [1, 2], default: 1 },
+      dryRun: { type: 'boolean', default: false },
+      note: { type: 'string', required: false },
+      constructor: { type: 'string', required: true },
+    };
+
+    expect(validator.validate(withInputs(inputs)).inputs).toEqual(inputs);
+  });
+
+  it('still accepts a workflow with no inputs', () => {
+    expect(validator.validate(validWorkflow).inputs).toBeUndefined();
+  });
+
+  it.each([
+    [{ a: { type: 'string', default: 42 } }, 'inputs.a.default', 'must be a string'],
+    [{ a: { type: 'number', default: '42' } }, 'inputs.a.default', 'must be a number'],
+    [{ a: { type: 'number', default: Infinity } }, 'inputs.a.default', 'finite number'],
+    [{ a: { type: 'boolean', enum: ['true'] } }, 'inputs.a.enum', 'only allowed on string'],
+    [{ a: { type: 'string', enum: [] } }, 'inputs.a.enum', 'at least one'],
+    [{ a: { type: 'number', enum: ['1'] } }, 'inputs.a.enum[0]', 'type number'],
+    [{ a: { type: 'string', enum: [true] } }, 'inputs.a.enum[0]', 'strings or finite numbers'],
+    [{ a: { type: 'string', enum: ['x'], default: 'y' } }, 'inputs.a.default', 'one of the values'],
+    [{ a: { type: 'string', required: true, default: 'x' } }, 'inputs.a.required', 'Remove one'],
+    [{ a: { type: 'text' } }, 'inputs.a.type', 'string, number or boolean'],
+    [{ a: 'string' }, 'inputs.a', 'Each input must be an object'],
+    [{ '1bad': { type: 'string' } }, 'inputs.1bad', 'Input names must start'],
+    [{ 'bad-name': { type: 'string' } }, 'inputs.bad-name', 'Input names must start'],
+    [JSON.parse('{"__proto__":{"type":"string"}}'), 'inputs.__proto__', 'reserved'],
+    [[], 'inputs', 'must be an object that maps input names'],
+  ])('rejects %j', (inputs, path, message) => {
+    expect.assertions(4);
+    try {
+      validator.validate(withInputs(inputs));
+    } catch (err) {
+      expect(isCogniPipeError(err)).toBe(true);
+      const error = err as CogniPipeError;
+      expect(error.code).toBe(COGNIPIPE_ERROR_CODES.WORKFLOW_VALIDATION_ERROR);
+      expect(error.message).toContain(message);
+      expect(error.context?.['path']).toBe(path);
+    }
+  });
+});

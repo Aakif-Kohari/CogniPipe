@@ -20,6 +20,12 @@ const STEP_NAME_PATTERN = /^[a-z][a-z0-9-_]*$/;
  */
 const OUTPUT_NAME_PATTERN = /^(?!__proto__$)[A-Za-z_][A-Za-z0-9_-]*$/;
 
+/**
+ * Allowed input names: a letter or underscore, then letters, digits or underscores.
+ * `__proto__` is reserved because it cannot be used as an ordinary object key.
+ */
+const INPUT_NAME_PATTERN = /^(?!__proto__$)[A-Za-z_][A-Za-z0-9_]*$/;
+
 /** A plain context path: no surrounding whitespace and no `{{` or `}}`. */
 const CONTEXT_PATH_PATTERN = /^(?![\s\S]*(\{\{|\}\}))\S([\s\S]*\S)?$/;
 
@@ -114,6 +120,94 @@ export const StepConfigSchema = z.object(
 );
 
 /**
+ * Zod schema for WorkflowInputConfig, one entry of the `inputs` block.
+ * Mirrors the WorkflowInputConfig interface in @cognipipe/types, and rejects a `default` or `enum`
+ * member of the wrong type, an `enum` on a boolean, a `default` outside the `enum`, and
+ * `required: true` together with a `default`.
+ *
+ * @example
+ * ```typescript
+ * WorkflowInputSchema.parse({ type: 'string', enum: ['#ops', '#dev'], default: '#dev' });
+ * ```
+ */
+export const WorkflowInputSchema = z
+  .object(
+    {
+      type: z
+        .enum(['string', 'number', 'boolean'], 'Input "type" must be string, number or boolean')
+        .describe('Type of the value callers supply. The engine never coerces it.'),
+      description: z
+        .string({ error: 'Input "description" must be a string' })
+        .optional()
+        .describe('Human-readable description of this input.'),
+      default: z
+        .union([z.string(), z.number(), z.boolean()], {
+          error: 'Input "default" must be a string, a finite number or a boolean',
+        })
+        .optional()
+        .describe(
+          'Value used when the caller supplies none. Must match "type". Makes the input optional.',
+        ),
+      required: z
+        .boolean({ error: 'Input "required" must be a boolean (true or false)' })
+        .optional()
+        .describe(
+          'Inputs are required unless they have a default. Set false to make one without a default optional.',
+        ),
+      enum: z
+        .array(
+          z.union([z.string(), z.number()], {
+            error: 'Input "enum" members must be strings or finite numbers',
+          }),
+          { error: 'Input "enum" must be an array of strings or numbers' },
+        )
+        .min(1, 'Input "enum" must list at least one allowed value')
+        .optional()
+        .describe('Allowed values, for string and number inputs. Every member must match "type".'),
+    },
+    { error: 'Each input must be an object with a "type"' },
+  )
+  .superRefine((input, ctx) => {
+    const reject = (path: (string | number)[], message: string): void => {
+      ctx.addIssue({ code: 'custom', path, message });
+    };
+
+    if (input.default !== undefined && typeof input.default !== input.type) {
+      reject(
+        ['default'],
+        `Input "default" must be a ${input.type} to match "type". Change the default or the type`,
+      );
+    }
+    if (input.required === true && input.default !== undefined) {
+      reject(
+        ['required'],
+        'Input cannot have both "required: true" and a "default". Remove one of them',
+      );
+    }
+    if (input.enum === undefined) {
+      return;
+    }
+    if (input.type === 'boolean') {
+      reject(
+        ['enum'],
+        'Input "enum" is only allowed on string or number inputs. Remove the enum or change the type',
+      );
+      return;
+    }
+    input.enum.forEach((member, index) => {
+      if (typeof member !== input.type) {
+        reject(['enum', index], `Input "enum" members must all be of type ${input.type}`);
+      }
+    });
+    if (
+      typeof input.default === input.type &&
+      !input.enum.some(member => member === input.default)
+    ) {
+      reject(['default'], 'Input "default" must be one of the values in "enum"');
+    }
+  });
+
+/**
  * Zod schema for WorkflowOutputConfig, one entry of the `outputs` block.
  * Mirrors the WorkflowOutputConfig interface in @cognipipe/types.
  *
@@ -175,6 +269,31 @@ export const WorkflowConfigSchema = z
         .string({ error: 'Workflow "description" must be a string' })
         .optional()
         .describe('Optional human-readable description of what the workflow does.'),
+      inputs: z
+        .preprocess(
+          (value, ctx) => {
+            // z.record() silently skips an own "__proto__" key, so reject it before parsing.
+            if (value !== null && typeof value === 'object' && Object.hasOwn(value, '__proto__')) {
+              ctx.addIssue({
+                code: 'custom',
+                path: ['__proto__'],
+                message: 'Input name "__proto__" is reserved. Rename the input',
+              });
+              return z.NEVER;
+            }
+            return value;
+          },
+          z.record(z.string().regex(INPUT_NAME_PATTERN), WorkflowInputSchema, {
+            error: issue =>
+              issue.code === 'invalid_key'
+                ? 'Input names must start with a letter or underscore, and contain only letters, numbers, or underscores'
+                : 'Workflow "inputs" must be an object that maps input names to { type } entries',
+          }),
+        )
+        .optional()
+        .describe(
+          'Declared parameters, keyed by input name. They are validated before the first step runs, and steps read them as {{ inputs.<name> }}.',
+        ),
       steps: z
         .array(StepConfigSchema, { error: 'Workflow "steps" must be an array of step objects' })
         .min(1, 'Workflow must have at least one step')

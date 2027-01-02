@@ -18,6 +18,45 @@
       "description": "Optional human-readable description of what the workflow does.",
       "type": "string"
     },
+    "inputs": {
+      "description": "Declared parameters, keyed by input name. They are validated before the first step runs, and steps read them as {{ inputs.<name> }}.",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^(?!__proto__$)[A-Za-z_][A-Za-z0-9_]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["string", "number", "boolean"],
+            "description": "Type of the value callers supply. The engine never coerces it."
+          },
+          "description": {
+            "description": "Human-readable description of this input.",
+            "type": "string"
+          },
+          "default": {
+            "description": "Value used when the caller supplies none. Must match \"type\". Makes the input optional.",
+            "type": ["string", "number", "boolean"]
+          },
+          "required": {
+            "description": "Inputs are required unless they have a default. Set false to make one without a default optional.",
+            "type": "boolean"
+          },
+          "enum": {
+            "description": "Allowed values, for string and number inputs. Every member must match \"type\".",
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": ["string", "number"]
+            }
+          }
+        },
+        "required": ["type"]
+      }
+    },
     "steps": {
       "minItems": 1,
       "type": "array",
